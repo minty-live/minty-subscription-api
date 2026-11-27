@@ -139,8 +139,13 @@ class BearerAuth(HttpBearer):
                 and token_entity_id
                 and header_entity_id != token_entity_id
             ):
-                logger.warning(
-                    "Entity ID mismatch: header=%s, token=%s, user=%s",
+                # Expected, so no warning (production, 2026-11-26): the payer portal, opened from
+                # one company, names each row's company in X-Entity-Id over that company's
+                # token. The header's company is the one checked below (and the module routes
+                # require the path to name it); the token's is never acted on.
+                logger.info(
+                    "X-Entity-Id names another company than the token (the payer portal's rows): "
+                    "header=%s, token=%s, user=%s",
                     header_entity_id,
                     token_entity_id,
                     user_id,

@@ -194,3 +194,26 @@ def test_the_portal_still_answers_with_a_token_scoped_to_an_archived_company(cli
     _archive(entity)
     res = client.get("/api/me/subscriptions", **_bearer(make_token(user.id, entity_id=entity.id)))
     assert res.status_code == PORTAL_ACCEPTED
+
+
+# ---- the payer portal names its rows' companies over a scoped token (production, 2026-11-26) -----
+
+
+def test_a_header_naming_another_company_is_checked_and_logged_as_info(client, user, entity, caplog):
+    """The payer portal, opened from company A, asks about company B's row: header B over A's
+    token. Header B is the company checked (the caller administers it); the pair is expected, so
+    it is no warning."""
+    from minty_db.models import Entity, UserEntity
+
+    other = Entity.objects.create(id=uuid.uuid4(), name="Second Shop", country_code="HK", status="connected")
+    UserEntity.objects.create(user_id=user.id, entity_id=other.id, role="admin", approved=True)
+    with caplog.at_level("INFO", logger="billing-api"):
+        res = client.get(f"/api/entities/{other.id}/modules", HTTP_X_ENTITY_ID=str(other.id),
+                         **_bearer(make_token(user.id, entity_id=entity.id)))
+    assert res.status_code == MODULE_PAGE_ACCEPTED, res.content
+    pair = [r for r in caplog.records if str(other.id) in r.getMessage() and str(entity.id) in r.getMessage()]
+    assert [(r.levelname, r.getMessage()) for r in pair] == [(
+        "INFO",
+        f"X-Entity-Id names another company than the token (the payer portal's rows): "
+        f"header={other.id}, token={entity.id}, user={user.id}",
+    )]

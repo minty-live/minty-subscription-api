@@ -23,7 +23,10 @@ person-scoped variant):
   `sid`, `billing_enabled` and `petty_cash_enabled` are Flask's for the frontends and are
   not consulted here — the database, not the claim, decides what a company has.
 - **The company comes from the token's `entity_id` or the `X-Entity-Id` header** (header
-  wins when both are present; a mismatch is logged). The module page reached *from the
+  wins when both are present; a mismatch is logged at INFO since 2026-11-27, not WARNING: the
+  payer portal, opened from one company, names each row's company in the header over that
+  company's scoped token, by design, and only the header's company is checked and acted on - the
+  module routes also require the path to name it). The module page reached *from the
   portal* carries an unscoped token and names the company in the header, exactly as
   minty-payment-request-web does with minty-payment-request-api — so `x-entity-id` is in `CORS_ALLOW_HEADERS`.
 

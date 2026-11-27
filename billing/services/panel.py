@@ -595,10 +595,19 @@ def _restart_methods(user_id, entity_id) -> dict:
     """
     empty = {"has_account": False, "default_id": None, "nominated_id": None,
              "methods": [], "total": 0}
-    try:
-        from billing.services import payment_methods
+    from billing.services import payment_methods
 
+    try:
         return payment_methods.for_entity(user_id, entity_id)
+    except payment_methods.PaymentMethodError as refused:
+        # An answer, not a failure (production, 2026-11-26): a company nobody pays for yet
+        # (409) or one another person pays for (404). Logged as an error with its traceback it
+        # hid the real errors.
+        logger.info(
+            "modules: no saved cards to offer for company {} ({} {})",
+            entity_id, refused.status, refused.message,
+        )
+        return empty
     except Exception:
         logger.exception(
             "modules: could not read saved cards for payer {}; the page will fetch them",

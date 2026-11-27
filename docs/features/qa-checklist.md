@@ -15,7 +15,9 @@ Stripe card.
       non-public route (only `/healthz` and `/api/openapi.json` are public).
 - [ ] A token just inside the 60 s clock-skew leeway (`CLOCK_SKEW_LEEWAY_SECONDS`) is accepted.
 - [ ] `X-Entity-Id` header wins over the token's `entity_id` claim when both are present (a
-      mismatch is logged, not refused at that point).
+      mismatch is logged at INFO, not refused at that point; `billing/tests/test_auth.py`).
+- [ ] The module page for a company with no payer offers no saved cards and logs one INFO line,
+      no ERROR or traceback (`panel._restart_methods`; `billing/tests/engine/test_restart_methods.py`).
 - [ ] `modules` router (`EntityBearerAuth`): no company anywhere (no claim, no header) → 401.
       A valid token naming a company the caller has no `user_entity` row for → 401 at the door;
       inside, the path's company must match the resolved one or 403 "That token is for a
