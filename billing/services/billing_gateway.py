@@ -36,6 +36,7 @@ from billing.services._log import logger
 from billing.services.billing import Invoice
 from billing.services.stripe_client import (
     STRIPE_API_VERSION,
+    decline_of,
     get_stripe,
     is_transient,
     lacks_field,
@@ -499,7 +500,18 @@ def issue_invoice(customer_id: str, invoice: Invoice, *, memo: str | None = None
         finalized = _finalize(stripe, record, draft["id"])
         return _collect(stripe, record, draft["id"], finalized)
     except Exception as exc:
-        if draft is not None and finalized is None:
+        refusal = decline_of(exc)
+        if refusal and finalized is not None:
+            # The bank said no - an expected answer the caller tells the person. One
+            # warning with the code, no traceback (2026-12-03: an expired card was two
+            # ERROR tracebacks). The document is finalized and OPEN; the caller decides
+            # whether it is withdrawn or chased.
+            logger.warning(
+                "billing: card declined ({}) for customer {} on invoice {} ({} line(s), "
+                "total {})",
+                refusal, customer_id, draft.get("id"), len(lines), invoice.total,
+            )
+        elif draft is not None and finalized is None:
             # Named, because nothing else will: Stripe never finalizes it by itself
             # (``auto_advance=False``) and dunning only sees OPEN invoices. What happens to
             # it next is the caller's to say - a renewal resumes it, a purchase withdraws it.

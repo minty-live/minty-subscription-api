@@ -1886,10 +1886,15 @@ def _bill_module_change_in_house(entity_id, payer_user_id, customer_id: str,
             group=group, kind=kind,
         )
     except Exception as exc:
-        logger.exception(
-            "trial: could not bill the conversion for {} {} in-house", entity_id, codes
-        )
         from billing.services import billing_gateway
+        from billing.services.stripe_client import decline_of
+
+        # A bank decline was already logged once, as a warning with its code, by the
+        # gateway; a second ERROR traceback here said nothing new (2026-12-03).
+        if not decline_of(exc):
+            logger.exception(
+                "trial: could not bill the conversion for {} {} in-house", entity_id, codes
+            )
 
         if defer_transient and billing_gateway.retryable(exc):
             # The processor failed, not the card: nothing is withdrawn - whatever was

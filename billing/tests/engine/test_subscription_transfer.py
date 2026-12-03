@@ -92,7 +92,8 @@ def _trial_row(code="PETTY_CASH", phase="trial", days=14):
 
 
 def _wire(monkeypatch, db, *, rows=None, payer=OLD, dunning=(), admin=True,
-          approved=True, card=True, charge=None, paid_through=PAID_THROUGH):
+          approved=True, card=True, charge=None, paid_through=PAID_THROUGH,
+          expired_cards=()):
     """Mock what sits either side of the service; return (transfers, calls)."""
     from minty_db.models import User, UserEntity
 
@@ -125,6 +126,17 @@ def _wire(monkeypatch, db, *, rows=None, payer=OLD, dunning=(), admin=True,
     monkeypatch.setattr(
         "billing.services.stripe_client.customer_default_payment_method",
         lambda cid: "pm_1" if card else None,
+    )
+    # The incoming payer's saved cards, read when an account is chosen (an expired card is
+    # refused - owner, 2026-12-03). Good to 2029 unless a test lists it in ``expired_cards``.
+    from billing.services import payment_methods
+
+    monkeypatch.setattr(
+        payment_methods, "retrieve_payment_method",
+        lambda pm_id: {"id": pm_id, "type": "card", "customer": "cus_new",
+                       "card": ({"exp_month": 7, "exp_year": 2026}
+                                if pm_id in expired_cards
+                                else {"exp_month": 4, "exp_year": 2029})},
     )
     monkeypatch.setattr(
         "billing.services.access_sweep.sweep_expired_module_access",
@@ -342,6 +354,31 @@ def test_accepting_with_your_own_account_nominates_that_exact_account(db_session
     assert str(link.billing_group_id) == str(chosen.id)
     assert link.source == "transfer"
     assert calls["flips"], "the handover completed"
+
+
+def test_accepting_onto_an_account_whose_card_has_expired_is_refused(db_session, monkeypatch):
+    """Owner, 2026-12-03: an expired card must not be chosen - it could only decline. Refused
+    before anything moves, the offer left pending for another account."""
+    from minty_db.models import EntityBillingGroup
+
+    from billing.services import store
+
+    transfers, calls = _wire(monkeypatch, db_session, card=False, expired_cards={"pm_old_card"})
+    stale = store.create_billing_account(NEW, "pm_old_card", billing_company="Stale Ltd")
+    offer = _offer(db_session, transfers)
+
+    ok, msg, _ = transfers.respond_to_transfer(
+        NEW, offer.id, accept=True, billing_group_id=stale.id
+    )
+
+    assert ok is False
+    assert msg == (
+        "The card on Stale Ltd has expired. Add a new card to it, or choose another account."
+    )
+    assert calls["charges"] == [] and calls["flips"] == []
+    assert not EntityBillingGroup.objects.filter(entity_id=ENTITY, payer_user_id=NEW).exists()
+    offer.refresh_from_db()
+    assert offer.status == "pending"
 
 
 def test_a_chosen_account_replaces_an_existing_nomination(db_session, monkeypatch):

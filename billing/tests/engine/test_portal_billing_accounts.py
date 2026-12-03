@@ -1012,3 +1012,88 @@ def test_an_accounts_own_card_is_refused_in_its_words(app, wallet):  # noqa: F81
     assert caught.value.status == 409
     assert "this billing account's default card" in caught.value.message
     assert wallet["detached"] == []
+
+
+# --- an expired card cannot be chosen (owner, 2026-12-03) ---------------------------------
+#
+# 16:12 HKT: a restart on "Testing on 17 Nov 2026" stayed on an account whose card had
+# expired, was charged, and the bank said "Your card has expired". A card past its expiry
+# month can only decline, so every way of CHOOSING one refuses it before anything is written
+# - the hub's pickers disable it with the same reason. NOW is 14 Aug 2026: 07/26 has expired,
+# 08/26 is good to the end of the month.
+
+EXPIRED = {"exp_month": 7, "exp_year": 2026}
+
+
+def test_a_card_is_good_to_the_end_of_its_expiry_month(app, wallet):  # noqa: F811
+    from billing.services import payment_methods
+
+    assert payment_methods.card_has_expired(_card("pm_a", **EXPIRED))
+    assert not payment_methods.card_has_expired(_card("pm_a", exp_month=8, exp_year=2026))
+    assert not payment_methods.card_has_expired({"id": "pm_link", "type": "link"})
+
+
+def test_a_target_whose_card_has_expired_is_refused(app, wallet):  # noqa: F811
+    from billing.services import billing_accounts, store
+    from billing.services.payment_methods import PaymentMethodError
+
+    payer, acme, beta, moving = _two_accounts(wallet)
+    wallet["methods"] = [_card("pm_a"), _card("pm_b", last4="1111", **EXPIRED)]
+
+    with pytest.raises(PaymentMethodError) as caught:
+        billing_accounts.move_company(payer.id, moving.id, beta.id)
+
+    assert caught.value.status == 409
+    assert caught.value.message == (
+        "The card on Beta Ltd has expired. Add a new card to it, or choose another account."
+    )
+    assert str(store.nomination_for_entity(moving.id, payer.id).billing_group_id) == str(acme.id)
+
+
+def test_staying_on_an_account_whose_card_has_expired_is_refused(app, wallet):  # noqa: F811
+    """The 16:12 path: the company was already on the account, so the "move" was a no-op and
+    the charge that followed went to the expired card."""
+    from billing.services import billing_accounts
+    from billing.services.payment_methods import PaymentMethodError
+
+    payer, acme, _beta, moving = _two_accounts(wallet)
+    wallet["methods"] = [_card("pm_a", **EXPIRED), _card("pm_b", last4="1111")]
+
+    with pytest.raises(PaymentMethodError) as caught:
+        billing_accounts.move_company(payer.id, moving.id, acme.id)
+
+    assert caught.value.status == 409
+    assert "The card on Acme Ltd has expired" in caught.value.message
+
+
+def test_an_expired_card_cannot_become_the_card_an_account_charges(app, wallet):  # noqa: F811
+    from billing.services import billing_accounts, store
+    from billing.services.payment_methods import CARD_EXPIRED, PaymentMethodError
+
+    payer = _payer()
+    account = _open(payer, "pm_a", company="Acme Ltd")
+    store.add_card_to_group(account.id, "pm_b")
+    wallet["methods"] = [_card("pm_a"), _card("pm_b", last4="1111", **EXPIRED)]
+
+    with pytest.raises(PaymentMethodError) as caught:
+        billing_accounts.set_default_card(payer.id, account.id, "pm_b")
+
+    assert (caught.value.status, caught.value.message) == (409, CARD_EXPIRED)
+    assert store.billing_group(account.id).stripe_payment_method_id == "pm_a"
+
+
+def test_an_expired_card_cannot_be_nominated_or_made_the_main_card(app, wallet):  # noqa: F811
+    from billing.services import payment_methods
+    from billing.services.payment_methods import CARD_EXPIRED, PaymentMethodError
+
+    payer, _acme, _beta, moving = _two_accounts(wallet)
+    wallet["methods"] = [_card("pm_a"), _card("pm_b", last4="1111", **EXPIRED)]
+
+    for write in (
+        lambda: payment_methods.set_for_entity(payer.id, moving.id, "pm_b"),
+        lambda: payment_methods.set_default(payer.id, "pm_b"),
+    ):
+        with pytest.raises(PaymentMethodError) as caught:
+            write()
+        assert (caught.value.status, caught.value.message) == (409, CARD_EXPIRED)
+    assert wallet["default"] is None

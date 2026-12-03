@@ -131,6 +131,26 @@ def is_transient(exc) -> bool:
     return isinstance(exc, _TRANSIENT)
 
 
+def decline_of(exc) -> str | None:
+    """The bank's refusal code when ``exc`` is - or was raised from - a card error, else None.
+
+    ``expired_card``, or ``card_declined/insufficient_funds`` when Stripe names a decline code
+    beside the error code. For the log line: a decline is an expected answer (the person is
+    told on the screen), so it is logged at WARNING with this code and no traceback; anything
+    this answers None for is a fault and keeps its traceback. Follows ``raise ... from`` and
+    implicit chaining, because callers see the card error as a ``BillingError``'s cause.
+    """
+    seen: set[int] = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        if isinstance(exc, stripe.CardError):
+            code = getattr(exc, "code", None) or "card_error"
+            decline = getattr(getattr(exc, "error", None), "decline_code", None)
+            return f"{code}/{decline}" if decline and decline != code else code
+        exc = exc.__cause__ or exc.__context__
+    return None
+
+
 def lacks_field(obj, field: str) -> bool:
     """Whether a REAL Stripe response has no ``field`` at all - not null, ABSENT.
 

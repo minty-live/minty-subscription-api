@@ -32,6 +32,11 @@ Both also go to stderr, which is what Render keeps.
   `module action restart-billing refused 409: There is nothing to restart for this company.` -
   the sentence the person read. The gate's own 403/404 are not included (they raise into
   `core.exceptions`).
+- **A bank decline is a WARNING, not an ERROR** (2026-12-03): `billing_gateway.issue_invoice`
+  writes one line, `billing: card declined (expired_card) for customer … on invoice …`, with the
+  code from `stripe_client.decline_of` (`code/decline_code` when Stripe names both) and no
+  traceback; `checkout._bill_module_change_in_house` no longer logs the same decline again. Any
+  other failure (processor, our own) keeps its ERROR traceback.
 - **Context is cleared** at the end of each request (`logctx.reset()`), so a reused worker never
   prints the previous caller.
 

@@ -750,6 +750,10 @@ def _accept(
     if str(billing_group_id or "").strip():
         try:
             group = payment_methods.account_of(offer.to_user_id, billing_group_id)
+            # An account whose card has expired could only decline (owner, 2026-12-03).
+            from billing.services.billing_accounts import _refuse_expired_target
+
+            _refuse_expired_target(offer.to_user_id, group)
         except payment_methods.PaymentMethodError as exc:
             return False, exc.message, None
 

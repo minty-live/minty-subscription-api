@@ -105,6 +105,87 @@ def test_an_outage_comes_out_retryable_and_a_decline_does_not(monkeypatch):
     assert _row(refused.value.invoice_id).status == "open"
 
 
+def _expired_card():
+    return stripe_lib.CardError(
+        "Your card has expired.", "number", "expired_card",
+        json_body={"error": {"type": "card_error", "code": "expired_card",
+                             "decline_code": "expired_card",
+                             "message": "Your card has expired."}},
+    )
+
+
+def test_decline_of_names_the_banks_code_through_the_wrapping():
+    """What the log line says. Found through ``raise ... from``, because by the time a caller
+    sees it the card error is the cause of a ``BillingError``."""
+    from billing.services import billing_gateway, stripe_client
+
+    assert stripe_client.decline_of(_expired_card()) == "expired_card"
+    insufficient = stripe_lib.CardError(
+        "Your card was declined.", None, "card_declined",
+        json_body={"error": {"type": "card_error", "code": "card_declined",
+                             "decline_code": "insufficient_funds"}},
+    )
+    assert stripe_client.decline_of(insufficient) == "card_declined/insufficient_funds"
+    assert stripe_client.decline_of(
+        stripe_lib.CardError("Your card was declined.", None, "card_declined")
+    ) == "card_declined"
+
+    try:
+        try:
+            raise _expired_card()
+        except stripe_lib.CardError as exc:
+            raise billing_gateway.BillingError("could not issue invoice") from exc
+    except billing_gateway.BillingError as wrapped:
+        assert stripe_client.decline_of(wrapped) == "expired_card"
+
+    for not_a_decline in (stripe_lib.APIConnectionError("no route"),
+                          stripe_lib.InvalidRequestError("No such invoice", "id"),
+                          ValueError("our own bug"), None):
+        assert stripe_client.decline_of(not_a_decline) is None
+
+
+def _billing_lines(caplog):
+    return [r for r in caplog.records if r.name == "billing-api"]
+
+
+def test_a_bank_decline_is_one_warning_with_its_code_not_an_error(monkeypatch, caplog):
+    """2026-12-03 16:12: an expired card on a purchase was logged twice at ERROR with full
+    tracebacks. A bank refusal is expected - the person is told on the screen - so the
+    gateway writes ONE warning naming the code, and no traceback."""
+    from billing.services import billing_gateway
+
+    stripe, payer, entity, account = _world(monkeypatch)
+
+    def _refused(invoice_id, payment_method=None, **_kw):
+        stripe.invoices[invoice_id]["attempted"] = True
+        raise _expired_card()
+
+    monkeypatch.setattr(stripe.Invoice, "pay", _refused)
+    with caplog.at_level("INFO", logger="billing-api"), \
+            pytest.raises(billing_gateway.BillingError) as refused:
+        _issue(payer, entity, account, card=GOOD_CARD)
+
+    assert not refused.value.retryable
+    assert refused.value.user_message == "Your card has expired."
+    lines = _billing_lines(caplog)
+    assert [r.levelname for r in lines if r.levelname in ("ERROR", "CRITICAL")] == []
+    (warning,) = [r for r in lines if r.levelname == "WARNING"]
+    assert "expired_card" in warning.getMessage() and not warning.exc_info
+
+
+def test_a_processor_failure_still_logs_its_traceback(monkeypatch, caplog):
+    """Only the bank's refusal is quieted: anything else stays an ERROR with the traceback."""
+    from billing.services import billing_gateway
+
+    stripe, payer, entity, account = _world(monkeypatch)
+    stripe.outage["pay"] = "before"
+    with caplog.at_level("INFO", logger="billing-api"), pytest.raises(billing_gateway.BillingError):
+        _issue(payer, entity, account, card=GOOD_CARD)
+
+    errors = [r for r in _billing_lines(caplog) if r.levelname == "ERROR"]
+    assert errors and errors[0].exc_info
+
+
 def test_a_missing_key_is_retryable_not_a_bare_error(monkeypatch):
     """No key means nothing can be charged - our failure. It used to escape ``issue_invoice``
     as a RuntimeError, which every caller read as a decline."""

@@ -35,7 +35,9 @@ from billing.services.payment_methods import (
     PaymentMethodError,
     _owned,
     _payer_of,
+    _refuse_expired,
     account_of,
+    card_has_expired,
     write_billing_address,
 )
 
@@ -139,8 +141,9 @@ def set_default_card(user_id, account_id, payment_method_id) -> dict:
     which is a payer-wide question this page is not asking; ``payment_methods.remove`` hands
     it over when the card holding it is removed from an account's page.
     """
-    _owned(user_id, payment_method_id)
+    _customer_id, pm = _owned(user_id, payment_method_id)
     account = account_of(user_id, account_id)
+    _refuse_expired(pm)
     if not sub_store.card_on_group(account.id, payment_method_id):
         raise PaymentMethodError("That card isn't on this billing account.", status=404)
     if account.stripe_payment_method_id != payment_method_id:
@@ -252,6 +255,25 @@ def _may_establish(user_id, entity_id) -> bool:
     return user is not None and has_permission(user, Permission.MODULE_MANAGE, str(entity_id))
 
 
+def _expired_on(target, person) -> str:
+    return (
+        f"The card on {_name(target, person)} has expired. "
+        "Add a new card to it, or choose another account."
+    )
+
+
+def _refuse_expired_target(user_id, target) -> None:
+    """409 when the card ``target`` charges has expired (owner, 2026-12-03): a company left
+    on it could only decline. A card Stripe no longer holds is not this refusal's to make -
+    the charge that follows answers "Choose a card …" for it - so a failed read passes."""
+    try:
+        _customer_id, pm = _owned(user_id, target.stripe_payment_method_id)
+    except PaymentMethodError:
+        return
+    if card_has_expired(pm):
+        raise PaymentMethodError(_expired_on(target, _payer(user_id)), status=409)
+
+
 def move_company(user_id, entity_id, account_id) -> dict:
     """Put one company on one of the payer's accounts. Returns the accounts, plus ``moved`` —
     what went where (``from_account`` null for a first placement), or None when it was
@@ -296,6 +318,9 @@ def move_company(user_id, entity_id, account_id) -> dict:
     nomination = sub_store.nomination_for_entity(entity_id, payer)
     company = _company_name(entity_id)
     if nomination is not None and str(nomination.billing_group_id) == str(target.id):
+        # Staying is not a move - but it is still a CHOICE of the card that is about to be
+        # charged (2026-12-03 16:12: a restart stayed here, and the card had expired).
+        _refuse_expired_target(user_id, target)
         return {**_accounts(user_id), "moved": None}
 
     person = _payer(user_id)
@@ -316,12 +341,14 @@ def move_company(user_id, entity_id, account_id) -> dict:
             status=409,
         )
     try:
-        _owned(user_id, target.stripe_payment_method_id)
+        _customer_id, pm = _owned(user_id, target.stripe_payment_method_id)
     except PaymentMethodError as exc:
         raise PaymentMethodError(
             f"{_name(target, person)} has no card it can charge. Add a card to it first.",
             status=409,
         ) from exc
+    if card_has_expired(pm):
+        raise PaymentMethodError(_expired_on(target, person), status=409)
 
     placing = nomination is None
     sub_store.nominate_group_for_entity(

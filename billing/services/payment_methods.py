@@ -131,6 +131,25 @@ def _months_until(exp_year, exp_month, now) -> int | None:
     return (int(exp_year) - now.year) * 12 + (int(exp_month) - now.month)
 
 
+#: The refusal when an expired card is CHOSEN (owner, 2026-12-03): it could only decline.
+CARD_EXPIRED = "That card has expired. Choose another card, or add a new one."
+
+
+def card_has_expired(pm, now=None) -> bool:
+    """Whether this saved method is a card past its expiry month - the same rule as the
+    views' ``expired`` flag. A method with no card object (a Link wallet) has no date to
+    pass, so it never has."""
+    card = (pm or {}).get("card") or {}
+    months_left = _months_until(card.get("exp_year"), card.get("exp_month"), now or clock.now())
+    return months_left is not None and months_left < 0
+
+
+def _refuse_expired(pm) -> None:
+    """Every way of choosing a card asks this before writing (owner, 2026-12-03)."""
+    if card_has_expired(pm):
+        raise PaymentMethodError(CARD_EXPIRED, status=409)
+
+
 def _brand_label(brand: str | None) -> str:
     """'visa' -> 'Visa', 'amex' -> 'Amex', 'mastercard' -> 'Mastercard'."""
     return (brand or "card").replace("_", " ").title()
@@ -838,7 +857,8 @@ def set_default(user_id, payment_method_id: str) -> dict:
     account-wide. ``set_for_entity`` is that write now, and its consequences stop at one
     company.
     """
-    customer_id, _pm = _owned(user_id, payment_method_id)
+    customer_id, pm = _owned(user_id, payment_method_id)
+    _refuse_expired(pm)
     set_customer_default_payment_method(customer_id, payment_method_id)
     return list_for_user(user_id)
 
@@ -935,7 +955,8 @@ def set_for_entity(user_id, entity_id, payment_method_id: str,
     relationship, and rewriting the consent record would lose when they actually agreed to
     it.
     """
-    _owned(user_id, payment_method_id)
+    _customer_id, pm = _owned(user_id, payment_method_id)
+    _refuse_expired(pm)
     payer = _payer_of(user_id, entity_id, establish_payer=establish_payer)
     # THE NOMINATION NAMES THE PAYER IT WAS WRITTEN FOR, and when it established one that
     # is the caller. The module rows carry no payer until billing is CONFIRMED, and the
