@@ -629,7 +629,25 @@ def _run(request, entity_id: str, action: str):
     if handler is None:
         return error("Unknown action.", 404)
     entity, user = _gate(request, entity_id, permission=Permission.MODULE_MANAGE, payer=True)
-    return handler(request, entity, user, body(request))
+    response = handler(request, entity, user, body(request))
+    if 400 <= response.status_code < 500:
+        # An expected refusal: the sentence the person read, at INFO and without a traceback,
+        # so a loop like 2026-12-03's (409 on every restart press) can be read from the log.
+        logger.info(
+            "module action {} refused {}: {}",
+            action, response.status_code, _sentence(response),
+        )
+    return response
+
+
+def _sentence(response) -> str:
+    """The ``{"error": ...}`` sentence of a refusal, or "" when the body carries none."""
+    import json
+
+    try:
+        return str(json.loads(response.content).get("error") or "")
+    except (ValueError, AttributeError):
+        return ""
 
 
 # The one Flask served as GET keeps answering GET. Declared BEFORE the catch-all, with both

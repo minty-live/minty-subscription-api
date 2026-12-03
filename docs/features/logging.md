@@ -27,6 +27,11 @@ Both also go to stderr, which is what Render keeps.
   `with logctx.log_step("area.action"):` or `@logctx.log_step(...)`. Each job of the daily pass is `subscriptions.<job>` (`billing/services/daily.py`); a timer pass runs under its own trace and `scheduler.<mode>` (`billing/scheduler.py`), and `manage.py subscriptions <job>` under `command.subscriptions.<job>`.
 - **Calls to Flask** send the trace (`logctx.outgoing_headers()`), so Flask's lines for the same
   request share it: `core/flask_client.py::forward`. Calls to Xero and Stripe never do.
+- **Refused module actions** (`billing/api/modules.py::_run`, 2026-12-03): any 4xx from one of the
+  eleven `/api/entities/{id}/modules/{action}` handlers writes one INFO line, no traceback -
+  `module action restart-billing refused 409: There is nothing to restart for this company.` -
+  the sentence the person read. The gate's own 403/404 are not included (they raise into
+  `core.exceptions`).
 - **Context is cleared** at the end of each request (`logctx.reset()`), so a reused worker never
   prints the previous caller.
 

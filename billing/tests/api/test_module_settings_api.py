@@ -574,6 +574,38 @@ def test_a_lapse_beside_a_paid_module_may_be_bought(client, user, entity, payer_
     assert kwargs == {"requested_codes": ["PAYMENT_REQUEST"]}
 
 
+def _refusal_lines(caplog):
+    return [r for r in caplog.records if r.getMessage().startswith("module action ")]
+
+
+def test_a_refused_action_logs_its_sentence(client, user, entity, payer_is, services, caplog):
+    """The 409 the hub looped on (known gap, 2026-12-03) left only "POST ... 409" in the log -
+    the sentence the person read was nowhere. One INFO line, no traceback: it is an expected
+    refusal, not a fault."""
+    payer_is(user.id)
+
+    with caplog.at_level("INFO", logger="billing-api"):
+        response = _act(client, user, entity, "restart-billing", {"codes": ["PETTY_CASH"]})
+
+    assert response.status_code == 409
+    (line,) = _refusal_lines(caplog)
+    assert line.levelname == "INFO" and not line.exc_info
+    assert line.getMessage() == (
+        "module action restart-billing refused 409: There is nothing to restart for this company."
+    )
+
+
+def test_an_action_that_succeeds_logs_no_refusal(client, user, entity, payer_is, services, caplog):
+    payer_is(user.id)
+    services["answers"]["lapsed_trial_for_entity"] = _lapsed()
+
+    with caplog.at_level("INFO", logger="billing-api"):
+        response = _act(client, user, entity, "restart-billing", {"codes": ["PETTY_CASH"]})
+
+    assert response.status_code == 200
+    assert _refusal_lines(caplog) == []
+
+
 def test_a_lapse_beside_a_past_due_module_says_why_it_is_refused(client, user, entity, payer_is, services):
     """Adding a module would bill the card that is failing: refused, with the reason rather than
     "nothing to restart", and nothing charged."""
