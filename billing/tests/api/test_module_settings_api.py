@@ -559,6 +559,36 @@ def test_both_modes_may_restart(client, user, entity, payer_is, services, mode):
     assert response.json() == {"ok": True, "restarted": ["PETTY_CASH"]}
 
 
+def test_a_lapse_beside_a_paid_module_may_be_bought(client, user, entity, payer_is, services):
+    """No takeover or panel (mode None), but the lapsed module is reported - the hub's expired
+    row buys it here. Gating on the MODE refused it 409 every time (known gap, 2026-12-03)."""
+    payer_is(user.id)
+    services["answers"]["lapsed_trial_for_entity"] = dict(
+        _lapsed(None, codes=("PAYMENT_REQUEST",)), past_due=False
+    )
+
+    response = _act(client, user, entity, "restart-billing", {"codes": ["PAYMENT_REQUEST"]})
+
+    assert response.status_code == 200
+    _name, _args, kwargs = services["calls"][-1]
+    assert kwargs == {"requested_codes": ["PAYMENT_REQUEST"]}
+
+
+def test_a_lapse_beside_a_past_due_module_says_why_it_is_refused(client, user, entity, payer_is, services):
+    """Adding a module would bill the card that is failing: refused, with the reason rather than
+    "nothing to restart", and nothing charged."""
+    payer_is(user.id)
+    services["answers"]["lapsed_trial_for_entity"] = dict(_lapsed(None, codes=()), past_due=True)
+
+    response = _act(client, user, entity, "restart-billing", {"codes": ["PETTY_CASH"]})
+
+    assert response.status_code == 409
+    assert response.json() == {
+        "error": "Settle this company's overdue payment before adding a module."
+    }
+    assert "confirm_modules_checkout" not in _names(services)
+
+
 @pytest.mark.parametrize("requested", [
     [],                                  # nothing ticked
     ["PAYMENT_REQUEST"],                 # did not lapse

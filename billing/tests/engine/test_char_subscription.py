@@ -7,6 +7,7 @@ and the biller faked; this walks the rows.
     trial ends with a card + consent    -> converted: an in-house invoice with one line for the
                                             company, exact cents, the payer's cycle anchored,
                                             an audit row with outcome `succeeded`
+    a trial lapses beside a paid module -> no takeover, yet `restart-billing` buys it back
     the payer cancels                   -> `scheduled_cancel` with access to the period end, and
                                             the audit row names module, phases and outcome
     the payer portal                    -> answers for a payer with nothing, and lists the
@@ -30,7 +31,15 @@ from types import SimpleNamespace
 
 import pytest
 
-from .conftest import make_entity, make_user, seed_country, seed_currency, seed_module, seed_plan
+from .conftest import (
+    make_entity,
+    make_user,
+    seed_country,
+    seed_currency,
+    seed_module,
+    seed_plan,
+    seed_plans,
+)
 
 pytestmark = pytest.mark.django_db
 
@@ -318,6 +327,53 @@ def test_a_trial_that_ends_with_a_card_converts_to_an_exact_in_house_invoice(sho
     assert entry.action == "cancel" and str(entry.outcome) == "succeeded"
     assert (str(entry.phase_before), str(entry.phase_after)) == ("active", "scheduled_cancel")
     assert entry.cancel_reason == "moving on"
+
+
+def test_an_expired_trial_beside_a_paid_module_is_bought_by_the_restart_route(shop, monkeypatch):
+    """Known gap 2026-12-03 ("Testing on 17 Nov 2026"): Petty Cash paid, Payment Request an
+    expired trial, card on file - the hub's expired row posts ``restart-billing``, which
+    answered 409 "nothing to restart" every time because the lapse was hidden beside a paid
+    module. Through the route's own front half and the real charge: Payment Request is bought
+    onto the company's ONE line (the bundle) and switched on, and still no takeover is drawn."""
+    from minty_db.models import EntityModuleSubscription
+
+    from billing.api.modules import _restart_state_and_codes
+    from billing.services import checkout, consent, entity_modules
+
+    owner, entity = shop
+    seed_module("PAYMENT_REQUEST", "Payment Request")
+    seed_plans()
+    start_trial(owner, entity)
+    _payer_with_a_card(owner, entity)
+    install_fake_stripe(monkeypatch, pays=True)
+    set_clock(monkeypatch, module_row(entity.id).trial_end + timedelta(minutes=1))
+    assert checkout.convert_or_expire_due_trials()["converted"], "Petty Cash is paid"
+
+    # Payment Request: a trial that ran out with the gate off, as close-trials leaves it.
+    checkout.start_module_trials(db_entity(entity.id), db_user(owner.id), ["PAYMENT_REQUEST"])
+    EntityModuleSubscription.objects.filter(
+        entity_id=entity.id, function_code="PAYMENT_REQUEST"
+    ).update(phase="expired", trial_end=datetime.now(UTC) - timedelta(days=5))
+    entity_modules.set_entity_module(entity.id, "PAYMENT_REQUEST", False, actor="subscription")
+
+    lapse = consent.lapsed_trial_for_entity(entity.id, owner.id)
+    assert lapse["mode"] is None, "a paying company's page is not taken over"
+    assert [item["code"] for item in lapse["lapsed"]] == ["PAYMENT_REQUEST"]
+
+    _state, codes, refused = _restart_state_and_codes(
+        db_entity(entity.id), db_user(owner.id), ["PAYMENT_REQUEST"]
+    )
+    assert refused is None and codes == ["PAYMENT_REQUEST"]
+    bought = checkout.confirm_modules_checkout(
+        db_entity(entity.id), db_user(owner.id), requested_codes=codes
+    )
+
+    assert bought == {"created": ["PAYMENT_REQUEST"]}
+    assert entity_modules._enabled_state(entity.id).get("PAYMENT_REQUEST") is True
+    pr = EntityModuleSubscription.objects.get(entity_id=entity.id, function_code="PAYMENT_REQUEST")
+    assert str(pr.phase) == "active"
+    # bought, so nothing is left to restart
+    assert consent.lapsed_trial_for_entity(entity.id, owner.id)["lapsed"] == []
 
 
 def test_the_payer_portal_answers_for_a_payer_with_nothing_yet(shop):

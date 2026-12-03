@@ -29,8 +29,13 @@ plan, so a module added later has its own ``trial_end``):
                  panel, because a full takeover would hide the very cards and controls
                  that live trial needs.
 * ``None``     — nothing lapsed, or something lapsed while another module is PAID. A
-                 paying entity's page is not broken; that is an upsell, and the ordinary
-                 subscribe flow already covers it.
+                 paying entity's page is not broken; that is an upsell, not a takeover.
+
+``mode`` decides what the page DRAWS; ``lapsed`` decides what the restart route may BUY.
+Beside an ACTIVE module the mode is None but ``lapsed`` still lists the expired trial: the
+hub's expired row buys it through ``restart-billing``, which validates against that list
+(emptying it refused every such purchase 409, 2026-12-03). Beside a PAST_DUE module the
+list stays empty and ``past_due`` is True: adding a module would bill the failing card.
 """
 from __future__ import annotations
 
@@ -47,6 +52,7 @@ _CLOSED: dict = {
     "payer_user_id": None,
     "has_card": False,
     "has_consent": False,
+    "past_due": False,
 }
 
 
@@ -62,7 +68,8 @@ def lapsed_trial_for_entity(entity_id, payer_user_id=None, *, access_state=None)
     """The entity's lapsed-trial state.
 
     Returns ``{"mode", "lapsed": [{code, name, lapsed_on}], "payer_user_id", "has_card",
-    "has_consent"}``. ``mode`` is ``takeover`` / ``panel`` / ``None``.
+    "has_consent", "past_due"}``. ``mode`` is ``takeover`` / ``panel`` / ``None``; with
+    ``None`` beside an active module, ``lapsed`` is still filled (see the module docstring).
 
     ``access_state`` is the ``{code: bool}`` map the caller already read for the module
     cards. Pass it — re-reading it here would let this and the cards disagree about who
@@ -92,17 +99,16 @@ def lapsed_trial_for_entity(entity_id, payer_user_id=None, *, access_state=None)
             access_state = _enabled_state(str(entity_id))
         now = clock.now()
 
-        lapsed, live_paid, live_trial = _classify_lapsed_rows(
+        lapsed, live_paid, live_trial, past_due = _classify_lapsed_rows(
             rows, access_state, now
         )
 
         if not lapsed:
             return _closed(payer)
 
-        # A paying entity outranks a lapsed one: its page works, so this is an upsell.
-        # Checked after the loop because an entity can be both at once.
-        if live_paid:
-            return _closed(payer)
+        # Dunning owns a past-due company: nothing may be added to the failing card.
+        if past_due:
+            return dict(_closed(payer), past_due=True)
 
         lapsed.sort(key=lambda item: MODULE_CODES.index(item["code"]))
         # Labels from the catalog, in ONE query for the set. ``function_name`` is the
@@ -111,6 +117,12 @@ def lapsed_trial_for_entity(entity_id, payer_user_id=None, *, access_state=None)
         names = module_display_names([item["code"] for item in lapsed])
         for item in lapsed:
             item["name"] = names.get(item["code"]) or item["code"]
+
+        # A paying entity outranks a lapsed one: its page works, so this is an upsell -
+        # no takeover, no panel, but the lapsed modules stay buyable. Checked after the
+        # loop because an entity can be both at once.
+        if live_paid:
+            return dict(_closed(payer), lapsed=lapsed)
 
         return {
             "mode": MODE_PANEL if live_trial else MODE_TAKEOVER,
@@ -178,12 +190,13 @@ def codes_for_restart(state: dict, requested) -> list[str]:
 
 
 def _classify_lapsed_rows(rows, access_state, now):
-    """Sort an entity's module rows into ``(lapsed, live_paid, live_trial)``.
+    """Sort an entity's module rows into ``(lapsed, live_paid, live_trial, past_due)``.
 
     ``lapsed`` is the trials whose free period ran out with the gate already off --
-    the ones the restart screen offers to buy back. The two flags are the reasons NOT
-    to take the page over, and an entity can raise both at once, which is why they are
-    collected here and weighed by the caller rather than short-circuiting the loop.
+    the ones the restart screen offers to buy back. ``live_paid`` and ``live_trial`` are
+    the reasons NOT to take the page over, and an entity can raise both at once, which is
+    why they are collected here and weighed by the caller rather than short-circuiting the
+    loop. ``past_due`` (a subset of ``live_paid``) is the reason not to SELL anything.
 
     Imported at call time, as the caller does: the suite patches ``MODULE_CODES`` and
     ``TRIAL_CLOSING_WINDOW`` on ``entity.services.modules``, and binding them at import
@@ -202,6 +215,7 @@ def _classify_lapsed_rows(rows, access_state, now):
     lapsed: list[dict] = []
     live_paid = False
     live_trial = False
+    past_due = False
 
     for row in rows:
         code = (getattr(row, "function_code", None) or "").upper()
@@ -219,6 +233,7 @@ def _classify_lapsed_rows(rows, access_state, now):
 
         if phase in (PHASE_ACTIVE, PHASE_PAST_DUE):
             live_paid = True
+            past_due = past_due or phase == PHASE_PAST_DUE
             continue
 
         if phase == PHASE_TRIAL and has_access:
@@ -252,4 +267,4 @@ def _classify_lapsed_rows(rows, access_state, now):
 
         lapsed.append({"code": code, "lapsed_on": trial_end})
 
-    return lapsed, live_paid, live_trial
+    return lapsed, live_paid, live_trial, past_due

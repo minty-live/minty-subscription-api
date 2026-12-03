@@ -368,12 +368,19 @@ def _activate_subscription(request, entity, user, payload):
 def _restart_state_and_codes(entity, user, requested):
     """``(state, codes, refusal)`` for the two restart routes - their shared front half. The
     quote and the charge MUST resolve the submitted codes identically, or the payer is shown
-    one number and billed against another set: 409 when nothing lapsed, 422 when the set
-    cannot be honoured (refused whole, never filtered down)."""
+    one number and billed against another set: 409 when nothing lapsed (or the company is
+    past due), 422 when the set cannot be honoured (refused whole, never filtered down).
+
+    Gated on ``lapsed``, NOT ``mode``: beside an active module the mode is None (no takeover)
+    yet the expired trial is still bought here - the hub's expired row posts to this route."""
     from billing.services import consent
 
     state = consent.lapsed_trial_for_entity(str(entity.id), str(user.id))
-    if not state.get("mode"):
+    if not state.get("lapsed"):
+        if state.get("past_due"):
+            return state, [], error(
+                "Settle this company's overdue payment before adding a module.", 409
+            )
         return state, [], error("There is nothing to restart for this company.", 409)
     codes = consent.codes_for_restart(state, requested)
     if not codes:

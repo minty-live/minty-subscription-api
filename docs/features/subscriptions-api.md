@@ -177,7 +177,14 @@ nominated, and otherwise charges through `checkout.confirm_modules_checkout(enti
 requested_codes=…)` — it never answers `{url}`; success is `{ok: true, restarted: [...]}`. The
 engine decides on the card nominated for the company (`store.card_for_entity`), never the
 customer default, and refuses with 402 "Choose a card before subscribing." if none is (the card
-can vanish between the route's check and the charge). Reading needs `MODULE_VIEW`, acting needs
+can vanish between the route's check and the charge). **What it may buy is
+`consent.lapsed_trial_for_entity`'s `lapsed` list, not its `mode` (2026-12-03):** beside an
+ACTIVE module the mode is None (no takeover, no panel - an upsell) but the expired trial is
+still listed, so the hub's expired row buys it onto the company's one line (280 → the 400
+bundle). Gating on the mode refused every such purchase 409 "There is nothing to restart for
+this company." (the "Testing on 17 Nov 2026" company). Beside a PAST_DUE module nothing is
+listed and the answer is **409 "Settle this company's overdue payment before adding a
+module."** - adding a module would bill the failing card; dunning owns it. Reading needs `MODULE_VIEW`, acting needs
 `MODULE_MANAGE` **and** the payer rule (`store.may_manage_subscription`). `retry-payment`
 answers in `api/_retry.py`'s words, `unavailable` included. `renew` - undoing a cancellation
 whose extension was already invoiced charges the rest of the period - is 402 only for a real

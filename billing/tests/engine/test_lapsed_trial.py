@@ -97,8 +97,30 @@ def test_a_lapse_beside_a_paid_module_shows_nothing(app, monkeypatch):
     assert state["mode"] is None
 
 
+def test_a_lapse_beside_a_paid_module_can_still_be_bought(app, monkeypatch):
+    """No takeover and no panel - but the lapsed module is still REPORTED, because the hub's
+    expired row buys it through the restart route, which validates against this list. With
+    the list emptied the route answered 409 "nothing to restart" every time, and a payer with
+    a card on file could never add the module (the "Testing on 17 Nov 2026" company,
+    2026-12-03: Petty Cash paid, Payment Request an expired trial)."""
+    state = _state(
+        app, monkeypatch,
+        [
+            _Row("PETTY_CASH", "active"),
+            _Row("PAYMENT_REQUEST", "expired", ended_ago=timedelta(days=5)),
+        ],
+        {"PETTY_CASH": True, "PAYMENT_REQUEST": False},
+    )
+    assert state["mode"] is None
+    assert [item["code"] for item in state["lapsed"]] == ["PAYMENT_REQUEST"]
+    assert state["lapsed"][0]["name"] == "Payment Request"
+    assert state["past_due"] is False
+
+
 def test_a_lapse_beside_a_past_due_module_shows_nothing(app, monkeypatch):
-    """``past_due`` is still a billing relationship — dunning owns that conversation."""
+    """``past_due`` is still a billing relationship — dunning owns that conversation. Nothing
+    is reported as buyable either: adding a module would bill the card that is failing. The
+    state says why, so the restart route can say so instead of "nothing to restart"."""
     state = _state(
         app, monkeypatch,
         [
@@ -108,6 +130,8 @@ def test_a_lapse_beside_a_past_due_module_shows_nothing(app, monkeypatch):
         {"PETTY_CASH": False, "PAYMENT_REQUEST": True},
     )
     assert state["mode"] is None
+    assert state["lapsed"] == []
+    assert state["past_due"] is True
 
 
 def test_nothing_lapsed_shows_nothing(app, monkeypatch):
