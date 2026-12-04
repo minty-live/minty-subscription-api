@@ -1755,3 +1755,26 @@ def test_suspension_is_paid_through_plus_the_window():
         2026, 10, 16, 2, tzinfo=UTC
     )
     assert dunning.suspension_at(SimpleNamespace(paid_through=None), 15) is None
+
+
+def test_every_email_reads_in_a_dark_mail_app(app):
+    """Dark mode (owner, 2026-12-04): a mail app on a dark device either redraws the email
+    itself (Gmail, the Outlook apps - beyond our reach) or draws it as sent and applies our
+    dark styles (Apple Mail, Outlook for Mac, Outlook.com via ``[data-ogsc]``). The email says
+    it supports both schemes, and its dark rules re-colour the page, the text and the rule -
+    never the teal button or its white label (the Primary CTA is the same in both themes)."""
+    from billing.services import notify
+
+    with app.app_context():
+        for event in notify.EVENTS:
+            html = notify.build_message(event, {}, address="x@y.z", inline=True).html
+            assert '<meta name="color-scheme" content="light dark">' in html, event
+            assert '<meta name="supported-color-schemes" content="light dark">' in html, event
+            assert "@media (prefers-color-scheme: dark)" in html, event
+            assert "[data-ogsc]" in html, event
+            assert 'class="m-page"' in html, event
+            assert 'class="m-heading"' in html, event
+            # the button keeps its fill and its white label
+            assert "color:#ffffff;text-decoration:none" in html, event
+            dark = html[html.index("@media (prefers-color-scheme: dark)"):]
+            assert "m-button" not in dark.split("</style>")[0], event

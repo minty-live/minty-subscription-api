@@ -829,7 +829,12 @@ extension always existed, so its unconfigured case claimed and then failed to co
 effect). The template (`templates/email/subscription_notice.html`; the receipt's went with the
 receipt, 2026-09-30) is Minty's verbatim on the Jinja2 backend — a render from each backend with
 the same context is byte-identical (checked 2026-09-21; Minty's copy was deleted 2026-10-06, so
-this one is the only template); the ten inline images (the logo and nine illustrations) live in `billing/static/email/`;
+this one is the only template). Dark (owner, 2026-12-04): it says it is drawn for both schemes
+(`color-scheme` / `supported-color-schemes` metas) and carries `@media (prefers-color-scheme: dark)` and
+Outlook.com `[data-ogsc]` rules on `m-*` classes - Part 13's Dark page, text, heading teal, company amber
+and rule; the teal button and its white label are the same in both themes. Apple Mail and Outlook for Mac
+apply them; Gmail and the Outlook apps recolour on their own (`test_every_email_reads_in_a_dark_mail_app`);
+the ten inline images (the logo and nine illustrations) live in `billing/static/email/`;
 `InlineImageMessage` keeps the `multipart/related; type="multipart/alternative"` wire shape
 with `Content-ID` parts; dedup stays in `subscription_email_log`. Links in emails point at
 minty-web through Flask's login-gated re-handoff (`notify.settings_url` →
