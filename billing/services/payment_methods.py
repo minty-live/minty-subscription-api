@@ -144,10 +144,31 @@ def card_has_expired(pm, now=None) -> bool:
     return months_left is not None and months_left < 0
 
 
+#: The user, 2026-12-09: Minty is not offered where GDPR or a GDPR-like law applies, and takes no
+#: card issued in, or billed to, one of those countries (their country_info rows are inactive).
+CARD_COUNTRY_UNAVAILABLE = "Minty can't take cards issued in, or billed to, the EU, the UK or Switzerland."
+
+
+def card_country_unavailable(pm) -> bool:
+    """The card's issuing country (``card.country``) or its billing address's is one Minty is not
+    offered in (``country_info.is_active`` false). A method with neither (a Link wallet) passes."""
+    card = (pm or {}).get("card") or {}
+    address = ((pm or {}).get("billing_details") or {}).get("address") or {}
+    codes = {str(code).strip().upper() for code in (card.get("country"), address.get("country")) if code}
+    if not codes:
+        return False
+    from minty_db.models import CountryInfo
+
+    return CountryInfo.objects.filter(country_code__in=codes, is_active=False).exists()
+
+
 def _refuse_expired(pm) -> None:
-    """Every way of choosing a card asks this before writing (owner, 2026-12-03)."""
+    """Every way of choosing a card asks this before writing (owner, 2026-12-03): not expired,
+    and not from a country Minty is not offered in (the user, 2026-12-09)."""
     if card_has_expired(pm):
         raise PaymentMethodError(CARD_EXPIRED, status=409)
+    if card_country_unavailable(pm):
+        raise PaymentMethodError(CARD_COUNTRY_UNAVAILABLE, status=409)
 
 
 def _brand_label(brand: str | None) -> str:
@@ -544,7 +565,20 @@ def start_setup(user_id) -> dict:
         "client_secret": intent.get("client_secret"),
         "publishable_key": key,
         "setup_intent": intent.get("id"),
+        # The address form's countries: only where Minty is offered (the user, 2026-12-09), in
+        # display order. ``_valid_address`` and ``card_country_unavailable`` refuse the rest.
+        "countries": _offered_country_codes(),
     }
+
+
+def _offered_country_codes() -> list[str]:
+    from minty_db.models import CountryInfo
+
+    return list(
+        CountryInfo.objects.filter(is_active=True)
+        .order_by("display_order", "country_name_en")
+        .values_list("country_code", flat=True)
+    )
 
 
 def _payer_customer_for_confirm(user_id, intent_customer: str | None) -> tuple[str, bool]:
@@ -665,6 +699,16 @@ def confirm_setup(
     intent_customer = intent.get("customer")
     if isinstance(intent_customer, dict):
         intent_customer = intent_customer.get("id")
+
+    # The user, 2026-12-09: no card issued in, or billed to, a country Minty is not offered in.
+    # Stripe has confirmed it already; one the intent attached to the payer's customer is taken
+    # off again, and nothing is opened or written.
+    confirmed = retrieve_payment_method(payment_method)
+    if card_country_unavailable(confirmed):
+        if (confirmed or {}).get("customer"):
+            detach_payment_method(payment_method)
+        logger.info("payment methods: card %s refused, country not offered", payment_method)
+        raise PaymentMethodError(CARD_COUNTRY_UNAVAILABLE, status=409)
 
     customer_id, created_customer = _payer_customer_for_confirm(user_id, intent_customer)
 

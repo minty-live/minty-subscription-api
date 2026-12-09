@@ -346,7 +346,8 @@ def test_another_payers_method_cannot_be_detached(app, wallet):
     assert wallet["detached"] == []
 
 
-def test_promoting_a_method_makes_it_the_one_that_charges(app, wallet):
+def test_promoting_a_method_makes_it_the_one_that_charges(app, wallet, db):
+    # db: choosing a card asks the country registry (the user, 2026-12-09)
     wallet["methods"] = [_card("pm_1"), _card("pm_2", last4="1111")]
     wallet["default"] = "pm_1"
 
@@ -520,7 +521,7 @@ def _intent(**fields):
     return base
 
 
-def test_the_setup_intent_carries_what_elements_needs(app, wallet, monkeypatch):
+def test_the_setup_intent_carries_what_elements_needs(app, wallet, db, monkeypatch):
     pm = wallet["module"]
     monkeypatch.setattr(
         pm, "create_setup_intent",
@@ -531,6 +532,26 @@ def test_the_setup_intent_carries_what_elements_needs(app, wallet, monkeypatch):
 
     assert result["client_secret"] == "seti_1_secret"
     assert result["publishable_key"] == "pk_test_123"
+
+
+def test_the_setup_intent_names_the_countries_the_address_form_may_offer(
+    app, wallet, db, countries, monkeypatch
+):
+    """Only where Minty is offered (the user, 2026-12-09): the card form's address list, so a
+    billing address in the EU, the UK or Switzerland is not offered at all."""
+    from minty_db.models import CountryInfo
+
+    CountryInfo.objects.create(country_code="FR", alpha3_code="FRA", country_name_en="France",
+                               is_active=False, display_order=999)
+    CountryInfo.objects.create(country_code="AF", alpha3_code="AFG", country_name_en="Afghanistan",
+                               is_active=True, display_order=999)
+    pm = wallet["module"]
+    monkeypatch.setattr(
+        pm, "create_setup_intent",
+        lambda customer_id, **_kw: {"id": "seti_1", "client_secret": "seti_1_secret"},
+    )
+
+    assert pm.start_setup("u1")["countries"] == ["HK", "AF"]
 
 
 def test_an_unconfigured_environment_says_so_rather_than_rendering_a_dead_form(
@@ -766,3 +787,28 @@ def signed_in(monkeypatch):
     )
 
 
+
+
+def test_a_card_from_a_country_minty_is_not_offered_in_is_not_kept(app, wallet, stubbed_accounts, monkeypatch, countries):
+    """The user, 2026-12-09: no card issued in the EU, the EEA, the UK or Switzerland. Stripe
+    has confirmed it by now, so it is detached rather than attached, and nothing is opened."""
+    from minty_db.models import CountryInfo
+
+    from billing.services.payment_methods import CARD_COUNTRY_UNAVAILABLE, PaymentMethodError
+
+    CountryInfo.objects.create(country_code="FR", alpha3_code="FRA", country_name_en="France",
+                               is_active=False, display_order=999)
+    pm = wallet["module"]
+    # The intent named the payer's customer, so Stripe attached the card on confirm.
+    french = _card("pm_new", customer="cus_1")
+    french["card"]["country"] = "FR"
+    wallet["methods"] = [french]
+    monkeypatch.setattr(pm, "retrieve_setup_intent", lambda _i: _intent(customer="cus_1"))
+
+    with pytest.raises(PaymentMethodError) as excinfo:
+        pm.confirm_setup("u1", "seti_1", billing_group_id="g1")
+
+    assert (excinfo.value.status, excinfo.value.message) == (409, CARD_COUNTRY_UNAVAILABLE)
+    assert wallet["attached"] == []
+    assert wallet["detached"] == ["pm_new"]
+    assert wallet["accounts"] == []

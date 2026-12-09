@@ -1674,14 +1674,16 @@ def address_lines(address: dict | None) -> list[str]:
 
 
 def _countries() -> list[dict]:
-    """Every country in the registry, in its display order — the 08-C Country list.
+    """The countries Minty operates in, in display order — the 08-C Country list and the card
+    form's address countries.
 
-    NOT filtered on ``is_active``: that flag says where Minty operates, and a card can be
-    billed from anywhere.
+    Filtered on ``is_active`` (the user, 2026-12-09, replacing "a card can be billed from
+    anywhere"): no billing address where GDPR or a GDPR-like law applies, and ``_valid_address``
+    refuses one sent anyway.
     """
     return [
         {"code": row.country_code, "name": row.country_name_en or row.country_code}
-        for row in CountryInfo.objects.order_by("display_order", "country_name_en")
+        for row in CountryInfo.objects.filter(is_active=True).order_by("display_order", "country_name_en")
     ]
 
 

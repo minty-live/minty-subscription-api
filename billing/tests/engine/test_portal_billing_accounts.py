@@ -1097,3 +1097,75 @@ def test_an_expired_card_cannot_be_nominated_or_made_the_main_card(app, wallet):
             write()
         assert (caught.value.status, caught.value.message) == (409, CARD_EXPIRED)
     assert wallet["default"] is None
+
+
+# --- not where GDPR or a GDPR-like law applies (the user, 2026-12-09) ----------------------
+#
+# Those countries' country_info rows are inactive. A billing address there is refused, the
+# address form does not offer them, and a card issued there (or billed to an address there)
+# cannot be chosen - the same ways of choosing a card the expired check guards.
+
+
+@pytest.fixture
+def france(countries):
+    from minty_db.models import CountryInfo
+
+    return CountryInfo.objects.create(country_code="FR", alpha3_code="FRA", country_name_en="France",
+                                      is_active=False, display_order=999)
+
+
+def _french(pm_id, **kw):
+    card = _card(pm_id, **kw)
+    card["card"]["country"] = "FR"
+    return card
+
+
+def test_a_card_from_a_country_minty_is_not_offered_in_is_known(app, wallet, france):  # noqa: F811
+    from billing.services import payment_methods
+
+    assert payment_methods.card_country_unavailable(_french("pm_a"))
+    billed_there = _card("pm_b")
+    billed_there["billing_details"]["address"] = {"line1": "1 Rue", "country": "FR"}
+    assert payment_methods.card_country_unavailable(billed_there)
+    assert not payment_methods.card_country_unavailable(_card("pm_c"))
+    assert not payment_methods.card_country_unavailable({"id": "pm_link", "type": "link"})
+    assert payment_methods.CARD_COUNTRY_UNAVAILABLE == (
+        "Minty can't take cards issued in, or billed to, the EU, the UK or Switzerland."
+    )
+
+
+def test_the_address_list_and_the_address_leave_them_out(app, wallet, france):  # noqa: F811
+    from billing.services import billing_accounts, store
+    from billing.services.payment_methods import PaymentMethodError
+
+    payer = _payer()
+    account = _open(payer, "pm_a", company="Acme Ltd")
+    wallet["methods"] = [_card("pm_a")]
+
+    codes = [c["code"] for c in _read(payer, countries=True)["countries"]]
+    assert "HK" in codes and "FR" not in codes
+    with pytest.raises(PaymentMethodError) as caught:
+        billing_accounts.update(payer.id, account.id, billing_company="New", address=_address(country="fr"))
+    assert (caught.value.status, caught.value.message) == (422, "Minty isn't available in that country yet.")
+    assert wallet["updated"] == []
+    assert store.billing_group(account.id).billing_company == "Acme Ltd"
+
+
+def test_such_a_card_cannot_be_chosen_any_way(app, wallet, france):  # noqa: F811
+    from billing.services import billing_accounts, payment_methods, store
+    from billing.services.payment_methods import CARD_COUNTRY_UNAVAILABLE, PaymentMethodError
+
+    payer, acme, beta, moving = _two_accounts(wallet)
+    wallet["methods"] = [_card("pm_a"), _french("pm_b", last4="1111")]
+
+    for write in (
+        lambda: billing_accounts.move_company(payer.id, moving.id, beta.id),
+        lambda: billing_accounts.set_default_card(payer.id, acme.id, "pm_b"),
+        lambda: payment_methods.set_for_entity(payer.id, moving.id, "pm_b"),
+        lambda: payment_methods.set_default(payer.id, "pm_b"),
+    ):
+        with pytest.raises(PaymentMethodError) as caught:
+            write()
+        assert (caught.value.status, caught.value.message) == (409, CARD_COUNTRY_UNAVAILABLE)
+    assert str(store.nomination_for_entity(moving.id, payer.id).billing_group_id) == str(acme.id)
+    assert wallet["default"] is None

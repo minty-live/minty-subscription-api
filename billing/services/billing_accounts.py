@@ -32,11 +32,13 @@ from billing.services import store as sub_store
 from billing.services._log import logger
 from billing.services.payment_methods import (
     ADDRESS_KEYS,
+    CARD_COUNTRY_UNAVAILABLE,
     PaymentMethodError,
     _owned,
     _payer_of,
     _refuse_expired,
     account_of,
+    card_country_unavailable,
     card_has_expired,
     write_billing_address,
 )
@@ -169,8 +171,11 @@ def _valid_address(address) -> dict:
     if not cleaned.get("line1"):
         raise PaymentMethodError("Enter the first line of the address.", status=422)
     country = (cleaned.get("country") or "").upper()
-    if not country or not CountryInfo.objects.filter(country_code=country).exists():
+    row = CountryInfo.objects.filter(country_code=country).first() if country else None
+    if row is None:
         raise PaymentMethodError("Choose a country from the list.", status=422)
+    if not row.is_active:  # not where GDPR or a GDPR-like law applies (the user, 2026-12-09)
+        raise PaymentMethodError("Minty isn't available in that country yet.", status=422)
     cleaned["country"] = country
     return cleaned
 
@@ -272,6 +277,8 @@ def _refuse_expired_target(user_id, target) -> None:
         return
     if card_has_expired(pm):
         raise PaymentMethodError(_expired_on(target, _payer(user_id)), status=409)
+    if card_country_unavailable(pm):  # the user, 2026-12-09
+        raise PaymentMethodError(CARD_COUNTRY_UNAVAILABLE, status=409)
 
 
 def move_company(user_id, entity_id, account_id) -> dict:
@@ -349,6 +356,8 @@ def move_company(user_id, entity_id, account_id) -> dict:
         ) from exc
     if card_has_expired(pm):
         raise PaymentMethodError(_expired_on(target, person), status=409)
+    if card_country_unavailable(pm):  # the user, 2026-12-09
+        raise PaymentMethodError(CARD_COUNTRY_UNAVAILABLE, status=409)
 
     placing = nomination is None
     sub_store.nominate_group_for_entity(
