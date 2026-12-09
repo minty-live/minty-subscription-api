@@ -204,12 +204,14 @@ def test_manage_subscriptions_lists_a_company_nobody_pays_for_to_its_admin(shop)
     assert item["subscriber"] is None
 
 
-def test_the_list_does_not_leak_a_company_the_viewer_is_no_admin_of(shop):
-    """Scoped twice: the viewer's own approved memberships bound the query, then
-    MODULE_MANAGE is asked per company. A cashier is not offered its bill."""
+def test_the_list_does_not_leak_a_company_the_viewer_is_not_a_member_of(shop):
+    """Scoped twice: the viewer's own approved memberships bound the query, then MODULE_VIEW
+    is asked per company. A cashier sees it read-only (the user, 2026-12-09); a member with no
+    role and a stranger see nothing."""
     owner, entity = shop
     _trial(entity)
     cashier = make_user("cashier@test.com")
+    base = make_user("base@test.com")
 
     from minty_db.models import UserEntity
 
@@ -218,9 +220,14 @@ def test_the_list_does_not_leak_a_company_the_viewer_is_no_admin_of(shop):
     UserEntity.objects.create(
         user_id=cashier.id, entity_id=entity.id, role="cashier", approved=True
     )
+    UserEntity.objects.create(
+        user_id=base.id, entity_id=entity.id, role="entity_base", approved=True
+    )
     stranger = make_user("stranger@test.com")
 
-    assert portal.build_payer_subscriptions(cashier.id)["entities"] == []
+    (row,) = portal.build_payer_subscriptions(cashier.id)["entities"]
+    assert row["can_manage"] is False
+    assert portal.build_payer_subscriptions(base.id)["entities"] == []
     assert portal.build_payer_subscriptions(stranger.id)["entities"] == []
     assert len(portal.build_payer_subscriptions(owner.id)["entities"]) == 1
 

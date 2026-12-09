@@ -413,13 +413,14 @@ def _person(user, user_id=None) -> dict:
 def _member_companies(user_id) -> dict[str, dict]:
     """``{entity_id: {"rows": {code: row}, "payer": id | None, "subscriber": id | None,
     "can_manage": bool}}`` for the
-    companies this user is an admin or accountant of, whoever pays for them (owner,
-    2026-11-12: every admin and accountant SEES the subscription, only the subscriber
-    changes it).
+    companies this user is a member of, whoever pays for them (the user, 2026-12-09,
+    widening the owner's 2026-11-12 admins-and-accountants: every member SEES the
+    subscription and is told whom to contact; only the subscriber changes it).
 
     Scoped twice, in this order, because the second check is the expensive one: the
-    viewer's own APPROVED memberships bound the query, then ``SUBSCRIPTION_VIEW``
-    (accountant and up) is asked per company - a cashier is not shown a bill. ``can_manage``
+    viewer's own APPROVED memberships bound the query, then ``MODULE_VIEW`` (cashier and
+    up - what the open row's page model needs, ``modules.py``) is asked per company; a
+    member with no role is not shown it. ``can_manage``
     is the rule the module page answers (``store.may_manage_subscription`` on top of
     ``MODULE_MANAGE``): only the SUBSCRIBER - the payer, or before billing is confirmed the person
     ``entities.subscriber_user_id`` names (owner, 2026-11-13). Nobody may change a company whose
@@ -453,7 +454,7 @@ def _member_companies(user_id) -> dict[str, dict]:
             entity_id = str(row.entity_id)
             if entity_id not in allowed:
                 allowed[entity_id] = has_permission(
-                    user, Permission.SUBSCRIPTION_VIEW, entity_id
+                    user, Permission.MODULE_VIEW, entity_id
                 )
             if not allowed[entity_id]:
                 continue
@@ -477,7 +478,7 @@ def _member_companies(user_id) -> dict[str, dict]:
         return found
     except Exception:
         logger.exception(
-            "portal: could not read the companies %s is an admin or accountant of",
+            "portal: could not read the companies %s is a member of",
             user_id,
         )
         return {}
@@ -492,13 +493,14 @@ def build_payer_subscriptions(
     page: int = 1,
     per_page: int = DEFAULT_PER_PAGE,
 ) -> dict:
-    """Every entity ``user_id`` is the payer for, plus every one they are an admin or
-    accountant of, with each module's status and date and whether they may change it.
+    """Every entity ``user_id`` is the payer for, plus every one they are a member of
+    (cashier and up), with each module's status and date and whether they may change it.
 
-    WHO SEES A ROW (owner, 2026-11-12). The payer sees their own companies, as before. Every
-    admin and accountant of a company also sees it, whoever pays for it, as a READ-ONLY row:
-    ``can_manage`` false and ``subscriber`` naming the real payer, so the screen can say who
-    to ask. Cashiers and shop managers see only what they pay for.
+    WHO SEES A ROW (owner, 2026-11-12; widened by the user, 2026-12-09). The payer sees their
+    own companies, as before. Every member of a company (cashier and up) also sees it,
+    whoever pays for it, as a READ-ONLY row: ``can_manage`` false and ``subscriber`` naming
+    the real payer, so the screen can say who to ask. A member with no role sees only what
+    they pay for.
 
     WHO MAY CHANGE A ROW: only the subscriber. ``can_manage`` is true on the payer's own
     rows; on a company with NO subscriber it is true for an admin (a trial is started by any
@@ -533,7 +535,7 @@ def build_payer_subscriptions(
             (row.function_code or "").upper()
         ] = row
 
-    # The companies the viewer is an admin or accountant of. Added AFTER the payer's own,
+    # The companies the viewer is a member of. Added AFTER the payer's own,
     # and never over them: an entity that reaches both halves is the viewer's to manage,
     # and the payer's row is the true one.
     others: dict[str, dict] = {}

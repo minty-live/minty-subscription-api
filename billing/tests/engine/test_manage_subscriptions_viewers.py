@@ -1,10 +1,11 @@
-"""WHO SEES A COMPANY ON MANAGE SUBSCRIPTIONS, AND WHO MAY CHANGE IT (owner, 2026-11-12).
+"""WHO SEES A COMPANY ON MANAGE SUBSCRIPTIONS, AND WHO MAY CHANGE IT (owner, 2026-11-12;
+widened by the user, 2026-12-09).
 
-* Every admin and accountant of a company sees it on the list, whoever pays for it.
+* Every approved member of a company, cashier and up (``MODULE_VIEW``), sees it on the list,
+  whoever pays for it. A member with no role sees nothing.
 * Only the SUBSCRIBER (the payer) may change it: ``can_manage`` is true for the payer's own
   rows, and for a company nobody pays for yet only to an admin (who becomes its subscriber by
   activating). Every other row is read-only and names the real subscriber.
-* Cashiers and shop managers are not shown a company they do not pay for.
 
 The writes stay refused to anyone but the payer by the routes themselves
 (``test_module_settings_api``, ``test_billing_accounts_api``); this file pins the list.
@@ -90,10 +91,24 @@ def test_the_payer_may_manage_their_own_row(shop):
 
 
 @pytest.mark.parametrize("role", ["cashier", "shop_manager"])
-def test_a_cashier_or_shop_manager_is_not_shown_the_company(shop, role):
+def test_a_cashier_or_shop_manager_sees_the_company_read_only(shop, role):
+    """The user, 2026-12-09: every member sees the companies they belong to, and is told whom
+    to contact; only the subscriber changes it."""
     owner, entity = shop
     _paid_by(owner, entity)
     viewer = _join(entity, f"{role}@test.com", role)
+
+    (item,) = _list(viewer)["entities"]
+    assert item["entity_id"] == str(entity.id)
+    assert item["can_manage"] is False
+    assert item["subscriber"]["id"] == str(owner.id)
+    assert item["subscriber"]["name"] == "Olive Owner"
+
+
+def test_a_member_with_no_role_is_not_shown_the_company(shop):
+    owner, entity = shop
+    _paid_by(owner, entity)
+    viewer = _join(entity, "base@test.com", "entity_base")
 
     assert _list(viewer)["entities"] == []
 
