@@ -190,8 +190,8 @@ def transfer_blockers(entity_id, *, from_user_id, to_user_id) -> list[str]:
 #: own (a debt is settled, a trial converts), so the offer is left standing.
 _FATAL_PREFIXES = (
     "Only the person currently being billed",
-    "Only the company's subscriber",
-    "This company's subscriber hasn't been set",
+    "Only the entity's subscriber",
+    "This entity's subscriber hasn't been set",
     "That person needs to be an admin",
     "That account isn't active",
 )
@@ -507,7 +507,7 @@ def _trial_rows(entity_id) -> list:
 def offer_transfer(user_id, entity_id, to_user_id) -> tuple[bool, str, dict | None]:
     """Open an offer to hand ``entity_id`` to ``to_user_id``. Returns ``(ok, message, offer)``."""
     if str(user_id) == str(to_user_id):
-        return False, "You're already the one being billed for this company.", None
+        return False, "You're already the one being billed for this entity.", None
 
     reasons = transfer_blockers(
         entity_id, from_user_id=user_id, to_user_id=to_user_id
@@ -516,7 +516,7 @@ def offer_transfer(user_id, entity_id, to_user_id) -> tuple[bool, str, dict | No
         return False, reasons[0], None
 
     if pending_transfer_for_entity(entity_id) is not None:
-        return False, "There's already a handover waiting on this company.", None
+        return False, "There's already a handover waiting on this entity.", None
 
     now = clock.now()
     quote = quote_transfer(entity_id, to_user_id=to_user_id)
@@ -538,7 +538,7 @@ def offer_transfer(user_id, entity_id, to_user_id) -> tuple[bool, str, dict | No
         # The partial unique index is the real guard against two open offers; this is the
         # race the pre-check above cannot close.
         logger.warning("transfer: a concurrent offer already exists for {}", entity_id)
-        return False, "There's already a handover waiting on this company.", None
+        return False, "There's already a handover waiting on this entity.", None
 
     _record(offer, AUDIT_TRANSFER_OFFERED, actor=user_id, outcome=OUTCOME_SUCCEEDED)
     _notify(offer, "requested")
@@ -990,7 +990,7 @@ def _complete(offer, *, actor_user_id, now) -> tuple[bool, str, dict | None]:
         "transfer: entity {} moved from payer {} to {} (covered to {})",
         entity_id, from_user_id, to_user_id, offer.accepted_billed_through,
     )
-    return True, "You're now the subscriber for this company.", _as_dict(offer)
+    return True, "You're now the subscriber for this entity.", _as_dict(offer)
 
 
 def _complete_unconfirmed(offer, *, actor_user_id, now) -> tuple[bool, str, dict | None]:
@@ -1041,7 +1041,7 @@ def _complete_unconfirmed(offer, *, actor_user_id, now) -> tuple[bool, str, dict
         "transfer: entity {} (billing not confirmed) handed from subscriber {} to {}",
         entity_id, from_user_id, to_user_id,
     )
-    return True, "You're now the subscriber for this company.", _as_dict(offer)
+    return True, "You're now the subscriber for this entity.", _as_dict(offer)
 
 
 # --- the deferred charge --------------------------------------------------------------
@@ -1598,7 +1598,7 @@ def _notify(offer, kind: str) -> None:
             dedupe_key=f"transfer-{offer.id}-{kind}",
             context={
                 "entity_id": offer.entity_id,
-                "entity_name": getattr(entity, "name", None) or "your company",
+                "entity_name": getattr(entity, "name", None) or "your entity",
                 "amount": offer.quoted_amount,
                 "currency": offer.quoted_currency,
                 "billed_through": offer.accepted_billed_through,
@@ -1683,7 +1683,7 @@ def _blockers_recipient(entity_id, to_user_id) -> list[str]:
     )
     account = store._by_pk(User, to_user_id)
     if membership is None or not role_at_least(membership, Role.ADMIN.value):
-        reasons.append("That person needs to be an admin of this company first.")
+        reasons.append("That person needs to be an admin of this entity first.")
     elif account is None or not getattr(account, "approved", False):
         reasons.append("That account isn't active, so it can't take on the billing.")
     return reasons
@@ -1704,7 +1704,7 @@ def _blockers_anything_to_hand_over(entity_id) -> list[str]:
     #     is the one told it cannot happen — for a reason already true when it was sent.
     if not _billable_codes(entity_id) and not _trial_rows(entity_id):
         reasons.append(
-            "There's nothing active on this company to hand over. "
+            "There's nothing active on this entity to hand over. "
             "Subscribe a module first, then it can be handed over."
         )
     return reasons
@@ -1722,12 +1722,12 @@ def _blockers_money_settled(rows, from_user_id, to_user_id) -> list[str]:
         )
     elif any(row.phase == PHASE_PAST_DUE for row in rows):
         reasons.append(
-            "This company has a payment outstanding. Settle it first, then hand it over."
+            "This entity has a payment outstanding. Settle it first, then hand it over."
         )
     if store.payer_is_dunning(to_user_id):
         reasons.append(
             "That person has a payment still being collected, so they can't take on "
-            "another company right now."
+            "another entity right now."
         )
 
     # 3. A pending cancel-extension is money the OUTGOING payer owes. It rides the module
@@ -1747,7 +1747,7 @@ def _blockers_money_settled(rows, from_user_id, to_user_id) -> list[str]:
         reasons.append(
             "A module here is cancelling, and the charge for its last days hasn't been "
             "billed yet. Un-cancel it and the charge goes away, then you can hand the "
-            "company over."
+            "entity over."
         )
     return reasons
 
@@ -1762,11 +1762,11 @@ def _blockers_caller(entity_id, from_user_id) -> list[str]:
     subscriber = store.subscriber_for_entity(entity_id)
     if subscriber is None:
         reasons.append(
-            "This company's subscriber hasn't been set yet, so there's nothing to hand over."
+            "This entity's subscriber hasn't been set yet, so there's nothing to hand over."
         )
     elif str(subscriber) != str(from_user_id):
         if payer is not None:
-            reasons.append("Only the person currently being billed can hand this company over.")
+            reasons.append("Only the person currently being billed can hand this entity over.")
         else:
-            reasons.append("Only the company's subscriber can hand this company over.")
+            reasons.append("Only the entity's subscriber can hand this entity over.")
     return reasons

@@ -954,17 +954,17 @@ def invite_admin_to_entity(user_id, entity_id, email: str, *, send) -> tuple[boo
 
     entity = _by_pk(Entity, entity_id) if entity_id else None
     if entity is None:
-        return False, "That company isn't on your billing account."
+        return False, "That entity isn't on your billing account."
 
     payer_id = sub_store.subscriber_for_entity(entity.id)  # the subscriber (2026-11-13)
     if payer_id is None or str(payer_id) != str(user_id):
         # Same answer as an unknown entity. Telling the two apart would confirm an id to
         # someone who should not be asking.
-        return False, "That company isn't on your billing account."
+        return False, "That entity isn't on your billing account."
 
     user = _by_pk(User, user_id)
     if not has_permission(user, Permission.USER_INVITE, str(entity.id)):
-        return False, "You don't have permission to invite people to this company."
+        return False, "You don't have permission to invite people to this entity."
 
     payload, status = send({"entity_id": str(entity.id), "email": address, "role": "admin"})
     payload = payload if isinstance(payload, dict) else {}
@@ -983,7 +983,7 @@ def invite_admin_to_entity(user_id, entity_id, email: str, *, send) -> tuple[boo
     if not email_sent:
         return True, (
             f"Invited {address} as an admin, but the email didn't send. "
-            "You can resend it from the company's Users page."
+            "You can resend it from the entity's Users page."
         )
     return True, f"Invited {address} as an admin of {entity.name}."
 

@@ -102,6 +102,13 @@ Mounted by `config/urls.py`; auth per router in `docs/features/authentication.md
 no/invalid token, 402 card declined, 403 not allowed / no consent, 404 not yours, 409
 already done, 5xx upstream. `billing/tests/test_contract.py` pins every table below.
 
+**Users read "entity", never "company"** (owner, 2026-12-09): every refusal and success
+sentence and every email (subject, body, the "your entity" / "an entity" fallbacks) says
+entity. Kept: "the company name" on billing accounts (`COMPANY_REQUIRED` and the partial-save
+sentence - the legal name printed on invoices), `billing/internal.py`'s service-only answers,
+and identifiers, URLs and JSON keys. The handover refusals `transfers._FATAL_PREFIXES` matches
+are pinned to their prefixes by `test_every_fatal_refusal_starts_with_its_prefix`.
+
 **Every email input is English only** (2026-10-01, the frontends' rule): `billing_accounts.EMAIL_RE`
 = printable ASCII minus "@", one "@", a dot in the domain — still deliberately shallow
 (`a+b@sub.domain.museum` passes). A non-ASCII address (Korean, accents) is refused **422**
@@ -142,7 +149,7 @@ anything is written or attached). Stored rows are not rewritten.
 
 **Live since step 3 slice A (2026-09-21)** — `billing/api/me.py`, each view the port of its Flask
 twin. What the views keep is Flask's shell: `400 {"error": "<field> is required"}` for a missing
-routing id, `404 "That company isn't on your billing account."` when the read model answers
+routing id, `404 "That entity isn't on your billing account."` when the read model answers
 None (not-the-payer and no-such-company are the same answer), `422 {"error": <the service's
 sentence>}` for a stated refusal (handovers, the invitation - 422 not 403 because the client
 shows the server's words only when they read as prose), each route's own 500 copy for a
@@ -183,7 +190,7 @@ ACTIVE module the mode is None (no takeover, no panel - an upsell) but the expir
 still listed, so the hub's expired row buys it onto the company's one line (280 → the 400
 bundle). Gating on the mode refused every such purchase 409 "There is nothing to restart for
 this company." (the "Testing on 17 Nov 2026" company). Beside a PAST_DUE module nothing is
-listed and the answer is **409 "Settle this company's overdue payment before adding a
+listed and the answer is **409 "Settle this entity's overdue payment before adding a
 module."** - adding a module would bill the failing card; dunning owns it. Reading needs `MODULE_VIEW`, acting needs
 `MODULE_MANAGE` **and** the payer rule (`store.may_manage_subscription`). `retry-payment`
 answers in `api/_retry.py`'s words, `unavailable` included. `renew` - undoing a cancellation
@@ -197,7 +204,7 @@ that CONFIRMS a started trial, and the only one besides onboarding's `/billing/a
 establishes the company's subscriber. It places the company on `account` first (the picker's own
 move, in this request, so a chosen account and the payer it was chosen for can never be left
 half-written), then `checkout.activate_entity_billing`: stamp the payer, require an account,
-record consent — one transaction, so a **402 "Choose a billing account for this company."**
+record consent — one transaction, so a **402 "Choose a billing account for this entity."**
 leaves the company exactly as subscriber-less as it was and the picker's "choose another and
 press again" loop is correct. Then:
 
@@ -221,7 +228,7 @@ through the existing `_gate` payer rule.
 every request runs through (`_gate`): the path's company must be the one the token was checked
 against (`X-Entity-Id`, else the claim; a mismatch is 403 "That token is for a different
 company."), then the permission (403 with Flask's sentence), then for every action the payer
-rule (403 "Only this company's subscriber can change its subscription."; the one
+rule (403 "Only this entity's subscriber can change its subscription."; the one
 exception, Stripe's return leg `checkout-complete`, went with it on 2026-10-01). Flask pinned
 these rules by reading the decorator stack with regexes (`test_subscription_payer_permission`,
 `test_restart_billing_guard`); here every action is called as the wrong person
@@ -485,7 +492,7 @@ invoiced (`checkout._bill_reinstatement_in_house`) called `issue_change` without
 the reinstatement invoice carried no `billing_group_id` and went to the account default (the
 dev DB's R1/DR1 Returner and Pair Co rows of 09-21 and the +catalogue N52b/M45/M15 rows of
 09-29 are that bug's output); it now resolves the company's group and refuses (409, "Choose a
-payment method for this company before restoring this module.") when there is none, proven by
+payment method for this entity before restoring this module.") when there is none, proven by
 `test_reinstating_a_company_with_no_card_is_refused_not_billed_elsewhere` in both engines.
 
 **A refused purchase leaves no open invoice (2026-09-29, both engines).** A decline raises out of
@@ -872,7 +879,7 @@ in Stripe, so a card saved for another company skipped the warning as `will_conv
 trial then expired unwarned.
 
 **The setup reminder (2026-10-01, this service only - Flask never had it).** One email that is not
-about money: `onboarding_reminder`, "Finish setting up {Company} on Minty" (Figma frame 2969:1368
+about money: `onboarding_reminder`, "Finish setting up {entity name} on Minty" (no name: "Finish setting up your entity on Minty") (Figma frame 2969:1368
 on page 573:990). `billing/services/onboarding_reminders.py::notify_unfinished_onboarding`, run
 first in the full daily pass (`notify-onboarding`), picks every company still `onboarding` that
 has been quiet - `entities.updated_at`, which a trigger moves on every write including the

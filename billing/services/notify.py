@@ -590,7 +590,7 @@ def _trial_ending(ctx: dict) -> dict:
     (2026-10-01). If a payer ever asks why they were told to add a card they already have,
     this is the paragraph they needed.
     """
-    entity = ctx.get("entity_name") or "your company"
+    entity = ctx.get("entity_name") or "your entity"
     ends = day(ctx.get("trial_end"), ctx.get("zone"))
     left = _days_until(ctx.get("trial_end"), ctx.get("zone"))
     return {
@@ -700,7 +700,7 @@ def _subscriber_transfer_requested(ctx: dict) -> dict:
     charge without showing them the figure. The amount IS on the review screen the button
     leads to — ``portal_url`` — which is now the only place it appears before they commit.
     """
-    entity = ctx.get("entity_name") or "a company"
+    entity = ctx.get("entity_name") or "an entity"
     who = ctx.get("from_name") or "The current subscriber"
     body = [
         f"{who} would like to transfer the subscription ownership of the above entity "
@@ -721,7 +721,7 @@ def _subscriber_transfer_requested(ctx: dict) -> dict:
 
 def _subscriber_transfer_accepted(ctx: dict) -> dict:
     """Sent to the OUTGOING payer: their bill just got smaller and they should know why."""
-    entity = ctx.get("entity_name") or "a company"
+    entity = ctx.get("entity_name") or "an entity"
     who = ctx.get("to_name") or "Another admin"
     return {
         "subject": "Subscription transfer completed",
@@ -747,7 +747,7 @@ def _subscriber_transfer_declined(ctx: dict) -> dict:
     written, but the person who asked was never told, so a request that had actually been
     answered looked identical to one nobody had opened yet.
     """
-    entity = ctx.get("entity_name") or "a company"
+    entity = ctx.get("entity_name") or "an entity"
     who = ctx.get("to_name") or "The recipient"
     return {
         "subject": "Transfer request declined",
@@ -769,7 +769,7 @@ def _subscriber_transfer_expired(ctx: dict) -> dict:
     distinction matters because the follow-up differs - a decline is an answer, an expiry
     usually means the email was missed and re-sending is reasonable.
     """
-    entity = ctx.get("entity_name") or "a company"
+    entity = ctx.get("entity_name") or "an entity"
     who = ctx.get("to_name") or "the recipient"
     return {
         "subject": "Transfer request expired",
@@ -798,7 +798,7 @@ ONBOARDING_STEPS = (
     (4, 4, "Choose how you keep your books",
      "Use Minty on its own or connect Xero, and pick the accounts Minty uses."),
     (5, 8, "Set up your accounts",
-     "Choose the account codes and settings Minty uses for your company."),
+     "Choose the account codes and settings Minty uses for your entity."),
 )
 
 
@@ -824,15 +824,15 @@ def _onboarding_reminder(ctx: dict) -> dict:
     entity = " ".join(str(ctx.get("entity_name") or "").split())
     return {
         "subject": f"Finish setting up {entity} on Minty" if entity
-        else "Finish setting up your company on Minty",
+        else "Finish setting up your entity on Minty",
         "heading": "Let's finish setting up",
         "entity_name": entity or None,
         "body": [
-            "You started setting up your company on Minty but haven't finished yet. Your "
+            "You started setting up your entity on Minty but haven't finished yet. Your "
             "progress is saved, so you can pick up right where you left off.",
         ],
         "steps": remaining_steps(ctx.get("saved_step")),
-        "footnote": "Once your company is set up, these reminders stop.",
+        "footnote": "Once your entity is set up, these reminders stop.",
         "cta_label": "Continue setup",
         "cta_url": setup_url(ctx.get("entity_id")),
     }

@@ -752,7 +752,7 @@ def test_a_past_due_company_is_settled_before_it_moves(app, wallet):  # noqa: F8
     assert caught.value.status == 409
     assert caught.value.message == (
         "Moving Co's last payment on Acme Ltd didn't go through. "
-        "Settle it there first, then move the company."
+        "Settle it there first, then move the entity."
     )
     assert str(store.nomination_for_entity(moving.id, payer.id).billing_group_id) == str(acme.id)
 

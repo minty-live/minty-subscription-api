@@ -1363,7 +1363,7 @@ def test_an_entity_whose_only_module_expired_cannot_be_handed_over(db_session, m
 
     reasons = transfers.transfer_blockers(ENTITY, from_user_id=OLD, to_user_id=NEW)
 
-    assert any("nothing active on this company" in r for r in reasons)
+    assert any("nothing active on this entity" in r for r in reasons)
 
 
 def test_an_entity_winding_down_cannot_be_handed_over(db_session, monkeypatch):
@@ -1373,7 +1373,7 @@ def test_an_entity_winding_down_cannot_be_handed_over(db_session, monkeypatch):
 
     reasons = transfers.transfer_blockers(ENTITY, from_user_id=OLD, to_user_id=NEW)
 
-    assert any("nothing active on this company" in r for r in reasons)
+    assert any("nothing active on this entity" in r for r in reasons)
 
 
 def test_the_offer_is_refused_rather_than_the_accept(db_session, monkeypatch):
@@ -1383,7 +1383,7 @@ def test_the_offer_is_refused_rather_than_the_accept(db_session, monkeypatch):
     ok, msg, _ = transfers.offer_transfer(OLD, ENTITY, NEW)
 
     assert ok is False
-    assert "nothing active on this company" in msg
+    assert "nothing active on this entity" in msg
     assert calls["charges"] == []
 
 
@@ -1637,7 +1637,7 @@ def test_an_entity_with_nothing_at_all_is_still_refused(db_session, monkeypatch)
 
     reasons = transfers.transfer_blockers(ENTITY, from_user_id=OLD, to_user_id=NEW)
 
-    assert any("nothing active on this company" in r for r in reasons)
+    assert any("nothing active on this entity" in r for r in reasons)
 
 
 def test_an_expired_trial_is_not_mistaken_for_a_running_one(db_session, monkeypatch):
@@ -1651,7 +1651,7 @@ def test_an_expired_trial_is_not_mistaken_for_a_running_one(db_session, monkeypa
 
     reasons = transfers.transfer_blockers(ENTITY, from_user_id=OLD, to_user_id=NEW)
 
-    assert any("nothing active on this company" in r for r in reasons)
+    assert any("nothing active on this entity" in r for r in reasons)
 
 
 # --- disclosing the inherited trial ------------------------------------------------
@@ -2314,3 +2314,67 @@ def test_a_card_whose_collection_is_over_is_not_put_back_into_dunning(db_session
     transfers.collect_due(PAID_THROUGH)
 
     assert started == []
+
+
+# --- the fatal refusals: prefix and message cannot drift apart ----------------------------
+
+
+def _fatal_refusals(monkeypatch) -> list[str]:
+    """Every refusal ``_FATAL_PREFIXES`` is meant to catch, produced by the real blockers.
+
+    ``_is_fatal`` matches the START of each text, so rewording a message without its prefix
+    silently turns a permanently invalid offer into one left standing forever.
+    """
+    from billing.services import store, transfers
+    from core.policy import Role
+
+    texts: list[str] = []
+    # The caller's side: no subscriber; someone else is billed; someone else subscribes.
+    for payer, subscriber in [(None, None), ("u-payer", "u-payer"), (None, "u-subscriber")]:
+        monkeypatch.setattr(store, "payer_for_entity", lambda _e, p=payer: p)
+        monkeypatch.setattr(store, "subscriber_for_entity", lambda _e, s=subscriber: s)
+        texts += transfers._blockers_caller("e-1", "u-caller")
+
+    # The recipient's side: not an admin; an admin whose account is switched off.
+    class _Rows:
+        def __init__(self, role):
+            self.role = role
+
+        def filter(self, **_k):
+            return self
+
+        def values_list(self, *_a, **_k):
+            return self
+
+        def first(self):
+            return self.role
+
+    class _Account:
+        approved = False
+
+    monkeypatch.setattr(store, "_by_pk", lambda *_a: _Account())
+    for role in (None, Role.ADMIN.value):
+        monkeypatch.setattr(
+            transfers, "UserEntity", type("UE", (), {"objects": _Rows(role)})
+        )
+        texts += transfers._blockers_recipient("e-1", "u-recipient")
+    return texts
+
+
+def test_every_fatal_refusal_starts_with_its_prefix(monkeypatch):
+    from billing.services import transfers
+
+    texts = _fatal_refusals(monkeypatch)
+
+    assert len(texts) == 5
+    for text in texts:
+        assert transfers._is_fatal([text]), f"no _FATAL_PREFIXES entry starts {text!r}"
+    for prefix in transfers._FATAL_PREFIXES:
+        assert any(t.startswith(prefix) for t in texts), f"{prefix!r} matches no refusal"
+
+
+def test_the_fatal_refusals_say_entity(monkeypatch):
+    """Owner, 2026-12-09: users read "entity", never "company"."""
+    texts = _fatal_refusals(monkeypatch)
+
+    assert not [t for t in texts if "compan" in t.lower()]

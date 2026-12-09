@@ -63,9 +63,9 @@ ACTIONS = (
 # Flask's guard sentences, kept: the page shows them.
 NO_VIEW = "You do not have permission to view module settings for this entity."
 NO_MANAGE = "You do not have permission to manage subscriptions for this entity."
-NOT_THE_PAYER = "Only this company's subscriber can change its subscription."
-WRONG_COMPANY = "That token is for a different company."
-NO_SUCH_COMPANY = "That company doesn't exist."
+NOT_THE_PAYER = "Only this entity's subscriber can change its subscription."
+WRONG_COMPANY = "That token is for a different entity."
+NO_SUCH_COMPANY = "That entity doesn't exist."
 
 
 def _respond(payload, status: int = 200):
@@ -379,9 +379,9 @@ def _restart_state_and_codes(entity, user, requested):
     if not state.get("lapsed"):
         if state.get("past_due"):
             return state, [], error(
-                "Settle this company's overdue payment before adding a module.", 409
+                "Settle this entity's overdue payment before adding a module.", 409
             )
-        return state, [], error("There is nothing to restart for this company.", 409)
+        return state, [], error("There is nothing to restart for this entity.", 409)
     codes = consent.codes_for_restart(state, requested)
     if not codes:
         return state, [], error("Choose at least one module to restart.", 422)

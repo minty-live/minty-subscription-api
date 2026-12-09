@@ -183,7 +183,37 @@ def test_the_email_lists_what_is_left_and_links_back_into_setup(mail):
     assert "Choose your modules" not in html and "Invite your team" not in html
     assert "Olive &amp; Vine Ltd" in html
     assert "these reminders stop" in html
+    # Owner, 2026-12-09: the customer reads "entity", never "company".
+    assert "You started setting up your entity on Minty" in html
+    assert "Once your entity is set up, these reminders stop." in html
     assert {a.headers["X-Attachment-Id"] for a in message.attachments} == {"minty-logo", "minty-art"}
+
+
+def test_with_no_name_the_reminder_says_your_entity():
+    from billing.services import notify
+
+    copy = notify._COPY[notify.ONBOARDING_REMINDER]({"saved_step": 5})
+
+    assert copy["subject"] == "Finish setting up your entity on Minty"
+    assert copy["steps"][-1]["text"] == (
+        "Choose the account codes and settings Minty uses for your entity."
+    )
+
+
+@pytest.mark.parametrize("event, fallback", [
+    ("trial_ending", "your entity"),
+    ("subscriber_transfer_requested", "an entity"),
+    ("subscriber_transfer_accepted", "an entity"),
+    ("subscriber_transfer_declined", "an entity"),
+    ("subscriber_transfer_expired", "an entity"),
+])
+def test_the_money_emails_name_an_entity_when_the_name_is_missing(event, fallback):
+    from billing.services import notify
+
+    copy = notify._COPY[event]({})
+
+    assert copy["entity_name"] == fallback
+    assert "compan" not in repr(copy).lower()
 
 
 @pytest.mark.parametrize("saved, titles", [

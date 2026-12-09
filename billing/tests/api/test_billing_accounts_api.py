@@ -74,7 +74,7 @@ def test_the_country_list_is_opt_in(client, user, countries, wallet):  # noqa: F
     [
         ("update", {"billing_company": "X"}, "No billing account was given."),
         ("default-card", {"payment_method": "pm_mine"}, "No billing account was given."),
-        ("move", {"account": "a1"}, "No company was given."),
+        ("move", {"account": "a1"}, "No entity was given."),
     ],
 )
 def test_a_missing_id_is_a_400_that_says_which(client, user, wallet, action, payload, words):  # noqa: F811
@@ -127,7 +127,7 @@ def test_a_refused_move_reaches_the_page_as_its_sentence(client, user, entity, w
     assert response.status_code == 409
     assert response.json()["error"] == (
         "Payer Trading Co's last payment on Acme Ltd didn't go through. "
-        "Settle it there first, then move the company."
+        "Settle it there first, then move the entity."
     )
 
 
@@ -198,7 +198,7 @@ def test_a_company_nobody_pays_for_is_placed_only_by_its_admin(
     )
 
     assert response.status_code == 404
-    assert response.json() == {"error": "That company couldn't be found."}
+    assert response.json() == {"error": "That entity couldn't be found."}
     assert store.nomination_for_entity(entity.id, other_user.id) is None
 
 

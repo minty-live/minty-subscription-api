@@ -208,7 +208,7 @@ def test_every_money_action_requires_the_payer(client, user, entity, co_admin, p
 
     assert response.status_code == 403, action
     assert response.json() == {
-        "error": "Only this company's subscriber can change its subscription."
+        "error": "Only this entity's subscriber can change its subscription."
     }
     assert services["calls"] == [], action
     assert response["Access-Control-Allow-Origin"] == ORIGIN
@@ -348,7 +348,7 @@ def test_a_path_for_another_company_is_refused(client, user, entity, countries, 
     response = client.get(_page(other), **_scoped(user, entity))
 
     assert response.status_code == 403
-    assert response.json() == {"error": "That token is for a different company."}
+    assert response.json() == {"error": "That token is for a different entity."}
     assert services["calls"] == []
 
 
@@ -542,7 +542,7 @@ def test_an_entity_with_no_lapse_is_refused(client, user, entity, payer_is, serv
     response = _act(client, user, entity, "restart-billing", {"codes": ["PETTY_CASH"]})
 
     assert response.status_code == 409
-    assert response.json() == {"error": "There is nothing to restart for this company."}
+    assert response.json() == {"error": "There is nothing to restart for this entity."}
     assert "confirm_modules_checkout" not in _names(services)
 
 
@@ -591,7 +591,7 @@ def test_a_refused_action_logs_its_sentence(client, user, entity, payer_is, serv
     (line,) = _refusal_lines(caplog)
     assert line.levelname == "INFO" and not line.exc_info
     assert line.getMessage() == (
-        "module action restart-billing refused 409: There is nothing to restart for this company."
+        "module action restart-billing refused 409: There is nothing to restart for this entity."
     )
 
 
@@ -616,7 +616,7 @@ def test_a_lapse_beside_a_past_due_module_says_why_it_is_refused(client, user, e
 
     assert response.status_code == 409
     assert response.json() == {
-        "error": "Settle this company's overdue payment before adding a module."
+        "error": "Settle this entity's overdue payment before adding a module."
     }
     assert "confirm_modules_checkout" not in _names(services)
 

@@ -16,7 +16,7 @@ every answer (``corsheaders`` middleware), the OPTIONS preflight (same), the bea
 and the ``no_user_claim`` 403 (the auth class loads the user or refuses). What IS here is the contract each view kept:
 
 * ``400 {"error": "<field> is required"}`` for a missing routing id;
-* ``404 {"error": "That company isn't on your billing account."}`` when the read model answers
+* ``404 {"error": "That entity isn't on your billing account."}`` when the read model answers
   None - "not the payer" and "no such company" are the same answer to someone who should not
   be asking;
 * ``422 {"error": <the service's sentence>}`` for a stated refusal (the handover routes, the
@@ -123,7 +123,7 @@ def my_subscriber_options(request):
         logger.exception("subscriber options API failed for user {} entity {}", uid, entity_id)
         return error("Could not load the subscribers.", 500)
     if payload is None:
-        return error("That company isn't on your billing account.", 404)
+        return error("That entity isn't on your billing account.", 404)
     return respond(payload)
 
 

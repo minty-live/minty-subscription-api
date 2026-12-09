@@ -202,7 +202,7 @@ def test_only_the_subscriber_may_offer_a_handover_before_activation(shop, monkey
 
     ok, message, _ = transfers.offer_transfer(other.id, entity.id, owner.id)
     assert not ok
-    assert "Only the company's subscriber" in message
+    assert "Only the entity's subscriber" in message
 
 
 def test_an_unassigned_company_has_nothing_to_hand_over(shop, monkeypatch):

@@ -170,7 +170,7 @@ def test_a_company_you_do_not_pay_for_is_a_404_and_not_a_403(client, user, monke
         f"{PORTAL}/subscriber-options?entity=e9", HTTP_ORIGIN=ORIGIN, **bearer(user)
     )
     assert response.status_code == 404
-    assert response.json() == {"error": "That company isn't on your billing account."}
+    assert response.json() == {"error": "That entity isn't on your billing account."}
     assert response["Access-Control-Allow-Origin"] == ORIGIN
 
 
@@ -215,7 +215,7 @@ def test_a_refused_handover_is_a_422_with_the_reason_in_words(client, user, monk
 
     monkeypatch.setattr(
         transfers, "offer_transfer",
-        lambda *_a, **_k: (False, "That person needs to be an admin of this company first.", None),
+        lambda *_a, **_k: (False, "That person needs to be an admin of this entity first.", None),
     )
 
     response = _post(client, user, f"{PORTAL}/transfer", {"entity": "e1", "to_user": "u2"})
@@ -276,7 +276,7 @@ def test_accepting_passes_the_flag_through(client, user, monkeypatch):
     def _respond(user_id, transfer_id, *, accept, codes=None, billing_group_id=None):
         seen.update(user=user_id, transfer=transfer_id, accept=accept, codes=codes,
                     billing_group_id=billing_group_id)
-        return True, "You're now the subscriber for this company.", {"id": transfer_id}
+        return True, "You're now the subscriber for this entity.", {"id": transfer_id}
 
     monkeypatch.setattr(transfers, "respond_to_transfer", _respond)
 
@@ -571,7 +571,7 @@ def test_a_company_the_caller_does_not_pay_for_is_refused_before_flask_is_asked(
                      {"entity": "00000000-0000-0000-0000-000000000000", "email": "new.admin@example.com"})
 
     assert response.status_code == 422
-    assert response.json() == {"error": "That company isn't on your billing account."}
+    assert response.json() == {"error": "That entity isn't on your billing account."}
     assert calls == []
 
 

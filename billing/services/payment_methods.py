@@ -898,7 +898,7 @@ def _payer_of(user_id, entity_id, *, establish_payer: bool = False) -> str:
     module rows cannot be left disagreeing.
     """
     if not entity_id:
-        raise PaymentMethodError("No company was given.", status=400)
+        raise PaymentMethodError("No entity was given.", status=400)
     payer = sub_store.payer_for_entity(entity_id)
     if payer is None:
         if establish_payer:
@@ -906,15 +906,15 @@ def _payer_of(user_id, entity_id, *, establish_payer: bool = False) -> str:
             # entities.subscriber_user_id - its creator, or whoever it was handed to. Anyone
             # else, and everyone while it is not assigned, gets the unknown-company answer.
             if not sub_store.may_manage_subscription(entity_id, user_id):
-                raise PaymentMethodError("That company couldn't be found.", status=404)
+                raise PaymentMethodError("That entity couldn't be found.", status=404)
             return str(user_id)
         raise PaymentMethodError(
-            "That company has no subscription to bill yet.", status=409
+            "That entity has no subscription to bill yet.", status=409
         )
     if str(payer) != str(user_id):
         # Same wording as an unknown company on purpose: whether somebody else pays for a
         # given company is not this endpoint's to disclose.
-        raise PaymentMethodError("That company couldn't be found.", status=404)
+        raise PaymentMethodError("That entity couldn't be found.", status=404)
     return str(payer)
 
 

@@ -25,7 +25,7 @@ def test_a_company_with_no_payer_offers_no_cards_and_logs_no_error(user, entity,
     assert not [r for r in caplog.records if r.exc_info], "no traceback for an expected refusal"
     lines = [r.getMessage() for r in caplog.records if "no saved cards to offer" in r.getMessage()]
     assert lines == [f"modules: no saved cards to offer for company {entity.id} "
-                     "(409 That company has no subscription to bill yet.)"]
+                     "(409 That entity has no subscription to bill yet.)"]
 
 
 def test_an_unexpected_failure_still_logs_an_error_with_its_traceback(user, entity, caplog, monkeypatch):

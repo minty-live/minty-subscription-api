@@ -278,7 +278,7 @@ def test_only_the_companys_subscriber_may_authorize_its_billing(client, user, ot
     res = post_json(client, "/api/onboarding/billing/authorize", {"entity_id": str(entity.id)}, **bearer(other_user))
 
     assert res.status_code == 403
-    assert res.json() == {"error": "Only this company's subscriber can confirm its billing."}
+    assert res.json() == {"error": "Only this entity's subscriber can confirm its billing."}
     assert store.has_billing_consent(str(entity.id), str(other_user.id)) is False
 
 

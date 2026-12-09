@@ -21,7 +21,7 @@ Stripe card.
 - [ ] `modules` router (`EntityBearerAuth`): no company anywhere (no claim, no header) → 401.
       A valid token naming a company the caller has no `user_entity` row for → 401 at the door;
       inside, the path's company must match the resolved one or 403 "That token is for a
-      different company."
+      different entity."
 - [ ] `notice` router (`NoticeBearerAuth`): a token naming NO company is judged on the caller's
       membership of the company in the PATH; a token naming another company → 403
       `entity_mismatch`; a stranger → 401 (not Flask's old 403 `not_a_member`).
@@ -42,7 +42,7 @@ Stripe card.
       billing account for this card." Naming only one of `billing_company` / `billing_email` is
       also 422, in the form's own words.
 - [ ] `authorize-billing` / `billing/authorize` for a company on NO billing account, with no
-      `payment_method` given, → 402 "Choose a billing account for this company." and records no
+      `payment_method` given, → 402 "Choose a billing account for this entity." and records no
       consent.
 - [ ] The deleted hosted-Stripe actions (`checkout`, `confirm-billing`, `checkout-complete`,
       `payment-method`, `manage-billing`, and the module page's card-route copies

@@ -72,7 +72,7 @@ HTTP_OK = 200
 #: The refusal when billing is authorised for a company on no billing account. The web
 #: matches it to open the Billing Accounts picker. ``moduleChanges.ts`` classifies the
 #: 402 with /choose a (card|billing account)/i, so the wording is load-bearing.
-NO_ACCOUNT_FOR_COMPANY = "Choose a billing account for this company."
+NO_ACCOUNT_FOR_COMPANY = "Choose a billing account for this entity."
 
 #: The refusal for unticking or re-ticking a trial nobody has confirmed (owner, 2026-11-10). A
 #: trial's tick means "continue on a paid plan when it ends", and only a subscriber can promise
@@ -93,7 +93,7 @@ def _refuse_unconfirmed_trial(row) -> None:
 #: The refusal when two admins activate one company at the same moment and this caller
 #: lost. Never a silent success: both would walk away believing they are being charged.
 SOMEONE_ELSE_ACTIVATED = (
-    "Someone else just activated this company's subscription. "
+    "Someone else just activated this entity's subscription. "
     "Reload to see who pays for it."
 )
 
@@ -558,7 +558,7 @@ def activate_entity_billing(entity, user) -> dict:
         raise CheckoutError("Sign in again to activate this subscription.", status=401)
     if not store.module_rows_for_entity(entity.id):
         raise CheckoutError(
-            "There is no subscription to activate for this company.", status=409
+            "There is no subscription to activate for this entity.", status=409
         )
 
     with transaction.atomic():
@@ -1601,7 +1601,7 @@ def _bill_transfer_in_house(entity_id, payer_user_id, customer_id: str, codes, *
             "transfer: entity {} has no payment method nominated for payer {}",
             entity_id, payer_user_id,
         )
-        return _failed("Choose a payment method for this company before taking it on.")
+        return _failed("Choose a payment method for this entity before taking it on.")
 
     # The memo states the actual span — "12 Sept to 1 Oct, 19 of 30 days" — which the
     # invoice's own period_start/period_end cannot, because they record the payer's whole
@@ -2034,7 +2034,7 @@ def _bill_reinstatement_in_house(entity, user, code: str, row) -> None:
             entity.id, payer_user_id,
         )
         raise CheckoutError(
-            "Choose a payment method for this company before restoring this module.",
+            "Choose a payment method for this entity before restoring this module.",
             status=409,
         )
 

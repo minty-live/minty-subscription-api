@@ -234,7 +234,7 @@ def billing_authorize(request):
     (``establish_payer=True`` - the one caller that does, because during the wizard no
     company has a payer yet and this request is what establishes one). A company on no billing
     account with no ``payment_method`` is refused 402 "Choose a billing account for this
-    company." and nothing is recorded - there is no fallback to the customer's default card.
+    entity." and nothing is recorded - there is no fallback to the customer's default card.
     Idempotent."""
     from billing.services import payment_methods
     from billing.services.checkout import CheckoutError, authorize_entity_billing
@@ -252,7 +252,7 @@ def billing_authorize(request):
     from billing.services import store as sub_store
 
     if not sub_store.may_manage_subscription(str(entity.id), uid):
-        return error("Only this company's subscriber can confirm its billing.", 403)
+        return error("Only this entity's subscriber can confirm its billing.", 403)
 
     pm_id = str(payload.get("payment_method") or "").strip()
     try:

@@ -29,7 +29,7 @@ Both also go to stderr, which is what Render keeps.
   request share it: `core/flask_client.py::forward`. Calls to Xero and Stripe never do.
 - **Refused module actions** (`billing/api/modules.py::_run`, 2026-12-03): any 4xx from one of the
   eleven `/api/entities/{id}/modules/{action}` handlers writes one INFO line, no traceback -
-  `module action restart-billing refused 409: There is nothing to restart for this company.` -
+  `module action restart-billing refused 409: There is nothing to restart for this entity.` -
   the sentence the person read. The gate's own 403/404 are not included (they raise into
   `core.exceptions`).
 - **A bank decline is a WARNING, not an ERROR** (2026-12-03): `billing_gateway.issue_invoice`

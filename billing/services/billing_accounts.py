@@ -124,7 +124,7 @@ def _company_name(entity_id) -> str:
     from minty_db.models import Entity
 
     entity = sub_store._by_pk(Entity, entity_id)
-    return ((getattr(entity, "name", None) or "").strip()) or "That company"
+    return ((getattr(entity, "name", None) or "").strip()) or "That entity"
 
 
 # --- the card an account charges -------------------------------------------------------
@@ -313,7 +313,7 @@ def move_company(user_id, entity_id, account_id) -> dict:
     if sub_store.payer_for_entity(entity_id) is None and not _may_establish(user_id, entity_id):
         # Same words as a company that does not exist: whether the caller belongs to it is
         # not this endpoint's to disclose.
-        raise PaymentMethodError("That company couldn't be found.", status=404)
+        raise PaymentMethodError("That entity couldn't be found.", status=404)
     target = account_of(user_id, account_id)
     nomination = sub_store.nomination_for_entity(entity_id, payer)
     company = _company_name(entity_id)
@@ -328,7 +328,7 @@ def move_company(user_id, entity_id, account_id) -> dict:
     if sub_store.entity_is_past_due(entity_id, payer):
         raise PaymentMethodError(
             f"{company}'s last payment on {_name(leaving, person)} didn't go through. "
-            "Settle it there first, then move the company."
+            "Settle it there first, then move the entity."
             if leaving is not None
             else f"{company}'s last payment didn't go through. "
             "Settle it first, then choose its billing account.",
@@ -337,7 +337,7 @@ def move_company(user_id, entity_id, account_id) -> dict:
     if target.dunning_started_at is not None:
         raise PaymentMethodError(
             f"A payment on {_name(target, person)} didn't go through. Settle it before "
-            "moving a company onto it.",
+            "moving an entity onto it.",
             status=409,
         )
     try:
