@@ -25,6 +25,7 @@ from decimal import Decimal
 
 from minty_db.models import EntityFunction
 
+from billing.services import display as display_dates
 from billing.services import entity_modules, money
 from billing.services._log import logger
 from billing.services.display import day as fmt_day
@@ -262,7 +263,7 @@ def get_module_cards(entity_id: str) -> list[dict]:
             else None
         )
         access_end_date = (
-            access_end.strftime("%B %d, %Y")
+            display_dates.local(access_end).strftime("%B %d, %Y")
             if (winding_down and access_end and access_end > now)
             else None
         )
@@ -289,7 +290,9 @@ def get_module_cards(entity_id: str) -> list[dict]:
             # cancel and the card offers the way back in.
             subscription_status = None
             period_end = None
-        formatted_period_end = period_end.strftime("%B %d, %Y") if period_end else None
+        formatted_period_end = (
+            display_dates.local(period_end).strftime("%B %d, %Y") if period_end else None
+        )
 
         cards.append(
             {

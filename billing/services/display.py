@@ -23,20 +23,59 @@ the platform question entirely.
 
 Every one answers ``None`` for a missing date rather than an empty string, so a caller can
 tell "no date" from "a date that formatted to nothing".
+
+WHICH day an instant falls on is a calendar's question. Outside any company it is UTC's. Inside
+:func:`dated_in` - one company's page, the module settings page model - it is that company's
+own zone (the owner's rule, 2026-11-04: a company's dates follow its country's zone; the
+user, 2026-12-11, for the page). The payer screens span companies in different zones, so
+they stay in UTC. A ``date`` has no clock and is printed as it is.
 """
 from __future__ import annotations
+
+from contextlib import contextmanager
+from contextvars import ContextVar
+from datetime import UTC, datetime
+
+_zone: ContextVar = ContextVar("display_zone", default=None)
+
+
+@contextmanager
+def dated_in(zone):
+    """Print every date inside on ``zone``'s calendar (a tzinfo); UTC again after."""
+    token = _zone.set(zone)
+    try:
+        yield
+    finally:
+        _zone.reset(token)
+
+
+def local(moment):
+    """``moment`` on the calendar dates are printed in: the :func:`dated_in` zone, else as
+    it is. A naive instant is UTC, which is how the engine stores every one."""
+    zone = _zone.get()
+    if zone is None or not isinstance(moment, datetime):
+        return moment
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=UTC)
+    return moment.astimezone(zone)
 
 
 def day_padded(moment) -> str | None:
     """``15 Aug 2026`` -- zero-padded day, for dates set in a column."""
-    return moment.strftime("%d %b %Y") if moment else None
+    return local(moment).strftime("%d %b %Y") if moment else None
 
 
 def day(moment) -> str | None:
     """``5 Aug 2026`` -- unpadded day, for dates set in prose."""
-    return f"{moment.day} {moment:%b %Y}" if moment else None
+    if not moment:
+        return None
+    moment = local(moment)
+    return f"{moment.day} {moment:%b %Y}"
 
 
 def day_month(moment) -> str | None:
     """``5 Aug`` -- unpadded, no year, where the year is already established."""
-    return f"{moment.day} {moment:%b}" if moment else None
+    if not moment:
+        return None
+    moment = local(moment)
+    return f"{moment.day} {moment:%b}"

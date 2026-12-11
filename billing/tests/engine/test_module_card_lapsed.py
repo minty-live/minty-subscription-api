@@ -309,3 +309,23 @@ def test_a_card_whose_customer_was_told_says_past_due(app, monkeypatch):
     card = _card(app, monkeypatch, paid_through=behind, row=_PastDueRow(), has_access=True)
 
     assert card["subscription_status"] == "past_due"
+
+
+def test_a_card_is_dated_on_the_companys_calendar(app, monkeypatch):
+    """Paid up to 20:00 UTC - already the next day in Hong Kong. Inside the company's
+    ``display.dated_in`` every date the card prints is that next day, the words Flask's
+    template printed included (the page sends ``access_end_date`` re-shaped from them)."""
+    import pytz
+
+    from billing.services import display
+
+    late = (datetime.now(UTC) + timedelta(days=20)).replace(hour=20, minute=0, second=0, microsecond=0)
+    hk_day = late.astimezone(pytz.timezone("Asia/Hong_Kong"))
+    with display.dated_in(pytz.timezone("Asia/Hong_Kong")):
+        card = _card(app, monkeypatch, paid_through=late)
+
+    assert card["period_end_long"] == f"{hk_day.day} {hk_day:%b %Y}"
+    assert card["period_end_short"] == f"{hk_day.day} {hk_day:%b}"
+    assert card["formatted_period_end"] == hk_day.strftime("%B %d, %Y")
+    # The instant itself is untouched: the client counts from it.
+    assert card["period_end"] == late

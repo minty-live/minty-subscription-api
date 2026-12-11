@@ -163,11 +163,21 @@ def module_page(request, entity_id: str):
     none, so a running trial on false offers Activate Subscription where a confirmed one
     offers Manage Subscription - and ``payer`` cannot answer it, being null both when nobody
     pays and when the viewer is the one who does."""
-    from billing.services import entity_modules
-    from billing.services import store as sub_store
+    from billing.services import display, notify
 
     entity, user = _gate(request, entity_id, permission=Permission.MODULE_VIEW, payer=False)
     eid = str(entity.id)
+    # One company's page: dated on its calendar, the zone its emails use (its own, Hong Kong
+    # when never set - ``notify.entity_zone``), and named so the client reads the ISO instants
+    # on the same calendar (the user, 2026-12-11).
+    zone = notify.zone_named(entity.timezone)
+    with display.dated_in(zone):
+        return _module_page(entity, user, eid, zone.zone)
+
+
+def _module_page(entity, user, eid: str, zone_name: str):
+    from billing.services import entity_modules, panel
+    from billing.services import store as sub_store
 
     module_cards = entity_modules.get_module_cards(eid)
     subscription_summary = entity_modules.get_subscription_summary(eid)
@@ -210,6 +220,8 @@ def module_page(request, entity_id: str):
         {
             "entity_id": eid,
             "entity_name": entity.name or "",
+            # The IANA zone every date on this page is on (``display.dated_in``).
+            "timezone": zone_name,
             "cards": [wire_card(c) for c in module_cards],
             "summary": subscription_summary,
             "panel": subscription_panel,
@@ -228,6 +240,9 @@ def module_page(request, entity_id: str):
             "payer": payer,
             "viewer": _viewer(user),
             "consent_takeover": consent_takeover,
+            # While a company has only trials: its first charge and the renewal after it,
+            # which is the subscriber's own billing day when they have one (2026-12-11).
+            "trial_billing": panel.trial_billing_dates(eid),
         }
     )
 

@@ -487,6 +487,44 @@ def get_next_payment_date(entity_id: str) -> str | None:
     return fmt_day(when) if when else None
 
 
+def trial_billing_dates(entity_id: str) -> dict | None:
+    """When a trial-only company is first billed and when it renews after that, or None.
+
+    The panel names no next invoice while a company has only trials, and the hub's footer fell
+    back to the trial's end as the renewal day "and each month after". That holds only for a
+    subscriber who has never been billed: the first charge anchors them there. One who already
+    has a billing day is charged a part period at the trial's end and then renews on THEIR day
+    with their other companies (user, 2026-12-11: M11's trial ends 10 Jan, renews 6 Feb).
+
+    The first charge is the soonest RUNNING trial's end (a cancelled trial bills nothing); who
+    pays is the payer, else the subscriber who would confirm billing. None when nobody would
+    be billed: the trial lapses and there is no date to name.
+    """
+    from billing.services import store as sub_store
+    from billing.services.billing import period_containing
+    from billing.services.constants import PHASE_TRIAL
+
+    ends = [
+        row.trial_end
+        for row in sub_store.module_rows_for_entity(entity_id)
+        if row.phase == PHASE_TRIAL and row.trial_end
+    ]
+    if not ends:
+        return None
+    who = sub_store.payer_for_entity(entity_id) or sub_store.subscriber_for_entity(entity_id)
+    if not who:
+        return None
+    first = min(ends)
+    anchor, _currency = sub_store.billing_cycle_for_user(who)
+    renews = period_containing(anchor or first, first).end
+    return {
+        "first_charge": first.isoformat(),
+        "first_charge_on": fmt_day(first),
+        "renews": renews.isoformat(),
+        "renews_on": fmt_day(renews),
+    }
+
+
 
 
 

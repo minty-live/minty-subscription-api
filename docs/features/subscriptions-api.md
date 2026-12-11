@@ -804,6 +804,27 @@ not the paid-up date. Access and the first charge still read the paid-up date
 (`paid_through_for_entity`, `collect_at`). A subscriber with no cycle yet is anchored at the
 paid-up date by that first charge, so it is their billing date.
 
+**A trial-only company's first charge and renewal (the user, 2026-12-11).** The panel names no
+next invoice while a company has only trials, and the hub's footer read the trial's end as the
+renewal day "and each month after" - right only for a subscriber never billed. The module page
+now carries **`trial_billing`** (`panel.trial_billing_dates`): `first_charge`/`first_charge_on`,
+the soonest running trial's end, and `renews`/`renews_on`, the end of the payer's (else the
+subscriber's) billing period containing it - their own billing day when they have one
+(Digitalisation's M11: trial ends 10 Jan, renews 6 Feb), else a month after the first charge.
+Null with no running trial or nobody to bill. Tests: `test_trial_billing_dates.py`.
+
+**One company's page is dated on its calendar (the user, 2026-12-11).** The owner's rule
+(2026-11-04) is that a company's dates follow its own zone, never the browser's; emails already
+did (`notify.entity_zone`), the module page printed UTC - a trial ending 20:00 UTC on 25 Dec read
+"25 Dec" while its Hong Kong email said the 26th. `module_page` now answers inside
+`display.dated_in(zone)` (the company's `entities.timezone`, Hong Kong when never set or unknown -
+`notify.zone_named`), so every `display.day`/`day_padded`/`day_month` it prints and the cards'
+`formatted_period_end`/`access_end_date` (`display.local`) are on that calendar, and it names the
+zone as **`timezone`** so the hub reads the ISO instants (`period_end`, `trial_billing`) on it too.
+The instants themselves are unchanged. Everything outside the page - the payer portal, billing,
+transfers - stays UTC: those screens span companies in different zones (a known gap). Tests:
+`test_display_zone.py`, `test_module_card_lapsed.py`, `test_module_settings_api.py`.
+
 **A deferred handover charge is chased like a renewal decline (the user's call).**
 `transfers.collect_due` voided a failed charge's invoice and retried hourly under a fresh key
 with no end, told the new payer nothing, and dunning — finding nothing open — thanked them for a
@@ -1146,7 +1167,9 @@ is prefixed as usual ("Ang - M44 PC Active · PR Active"). `_check_scripts` refu
 
 **Companies are made as the app makes them (2026-12-11).** `--setup` makes the payer each
 company's admin AND subscriber (`entities.subscriber_user_id`, `_make_companies`), and fills in
-the payer on an earlier run's company that has none. A `consent` event is the app's confirm:
+the payer on an earlier run's company that has none. It also sets `entities.timezone` from the
+country (`minty_shared.time.country_timezone`, as onboarding does), filling it in where an earlier
+run left it empty. A `consent` event is the app's confirm:
 `_pick_account`, then `checkout.activate_entity_billing` (`_consent`), which stamps the payer on
 the trial's rows. Before that fix, the trial-only companies were view-only in the hub, and every
 confirmed trial (the N-frames, C1's conversions) expired at term end instead of converting.

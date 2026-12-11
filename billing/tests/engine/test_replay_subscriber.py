@@ -71,6 +71,26 @@ def test_setup_gives_an_earlier_runs_subscriberless_company_its_payer_and_moves_
     assert str(_entity_row(held.id).subscriber_user_id) == str(someone.id)
 
 
+def test_setup_gives_each_company_its_countrys_timezone_as_onboarding_does():
+    # entities.timezone follows the country (owner, 2026-11-04); the hub's dates and the
+    # billing mail read it. The harness left it empty, so seeded companies had no zone.
+    from minty_db.models import Entity
+
+    currency = seed_currency("HKD")
+    seed_country(currency)
+    payer = make_user("payer@test.com")
+    run = _run(payer, names=("M11 Harbour & Vine Limited", "M12 Kestrel Foods Limited"))
+    old = make_entity(payer, name=rs._clone_name(run, "M11 Harbour & Vine Limited"),
+                      currency=currency)
+    assert _entity_row(old.id).timezone is None
+
+    rs._make_companies(run, currency.id)
+
+    new = Entity.objects.get(name=rs._clone_name(run, "M12 Kestrel Foods Limited"))
+    assert new.timezone == "Asia/Hong_Kong"
+    assert _entity_row(old.id).timezone == "Asia/Hong_Kong"
+
+
 def test_consent_activates_billing_so_the_trial_has_a_payer(monkeypatch):
     from minty_db.models import EntityBillingConsent, User
 

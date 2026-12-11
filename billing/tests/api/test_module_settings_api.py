@@ -498,6 +498,57 @@ def test_the_page_over_an_empty_database_is_still_a_page(client, user, entity, d
     page = client.get(_page(entity), **_scoped(user, entity)).json()
     assert page["can_manage_modules"] is True
     assert page["subscriber_set"] is True
+    assert page["trial_billing"] is None
+
+
+def test_the_page_names_a_trial_only_companys_first_charge_and_renewal(
+    client, user, entity, payer_is, page_services, monkeypatch
+):
+    """The footer's dates while a company has only trials (``panel.trial_billing_dates``)."""
+    from billing.services import panel
+
+    payer_is(user.id)
+    dates = {"first_charge": "2027-01-10T11:59:00+00:00", "first_charge_on": "10 Jan 2027",
+             "renews": "2027-02-06T12:00:00+00:00", "renews_on": "6 Feb 2027"}
+    monkeypatch.setattr(panel, "trial_billing_dates", lambda eid: dates)
+
+    page = client.get(_page(entity), **_scoped(user, entity)).json()
+
+    assert page["trial_billing"] == dates
+
+
+def _dated_cards(page_services, monkeypatch):
+    """The cards as the page builds them: dated by ``display`` WHILE the page is answered."""
+    from billing.services import display, entity_modules
+
+    late = datetime(2026, 12, 25, 20, 0, tzinfo=UTC)  # 26 Dec 04:00 in Hong Kong
+    monkeypatch.setattr(
+        entity_modules, "get_module_cards",
+        lambda eid: [_card(period_end=late, period_end_long=display.day(late))],
+    )
+
+
+@pytest.mark.parametrize(("stored", "zone"), [("Asia/Hong_Kong", "Asia/Hong_Kong"), ("Asia/Tokyo", "Asia/Tokyo"), (None, "Asia/Hong_Kong")])
+def test_the_page_is_dated_on_the_companys_calendar(
+    client, user, entity, payer_is, page_services, monkeypatch, stored, zone
+):
+    """One company's page: its dates on its own calendar, and the zone named so the client
+    reads the ISO instants the same way (the user, 2026-12-11). Never set: Hong Kong, as the
+    company's emails are dated (``notify.entity_zone``)."""
+    from billing.services import display
+
+    entity.timezone = stored
+    entity.save(update_fields=["timezone"])
+    payer_is(user.id)
+    _dated_cards(page_services, monkeypatch)
+
+    page = client.get(_page(entity), **_scoped(user, entity)).json()
+
+    assert page["timezone"] == zone
+    assert page["cards"][0]["period_end_long"] == "26 Dec 2026"
+    assert page["cards"][0]["period_end"] == "2026-12-25T20:00:00+00:00"
+    # And only while answering it: everything else is still dated in UTC.
+    assert display.day(datetime(2026, 12, 25, 20, 0, tzinfo=UTC)) == "25 Dec 2026"
 
 
 # --- The money routes nominate through the ownership proof -----------------------------------

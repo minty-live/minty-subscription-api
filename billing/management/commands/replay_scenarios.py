@@ -1668,17 +1668,24 @@ def _make_companies(run: dict, currency_id) -> tuple[int, int]:
     SUBSCRIBER (``entities.subscriber_user_id``, the creator from creation - owner,
     2026-11-13). Without one a company is view-only, so nobody could tick, confirm or
     activate a trial-only scenario. A company an earlier run made with no subscriber gets
-    the payer; one somebody holds keeps them. Returns (companies made, memberships added)."""
+    the payer; one somebody holds keeps them. Its ``timezone`` is its country's, as onboarding
+    sets it (owner, 2026-11-04): the hub's dates and the billing mail read it. Returns
+    (companies made, memberships added)."""
     from minty_db.models import Entity, UserEntity
+    from minty_shared.time import country_timezone
 
+    country = "HK"
+    zone = country_timezone(country)
+    if not zone:
+        raise SystemExit(f"no time zone is mapped for {country}")
     made = 0
     for original, _script in run["scenarios"]:
         name = _clone_name(run, original)
         if Entity.objects.filter(name=name).exists():
             continue
         Entity.objects.create(
-            id=str(uuid.uuid4()), name=name, country_code="HK", currency_id=currency_id,
-            status="disconnected", subscriber_user_id=run["user_id"],
+            id=str(uuid.uuid4()), name=name, country_code=country, currency_id=currency_id,
+            status="disconnected", subscriber_user_id=run["user_id"], timezone=zone,
         )
         made += 1
 
@@ -1694,6 +1701,10 @@ def _make_companies(run: dict, currency_id) -> tuple[int, int]:
         Entity.objects.filter(id=entity.id, subscriber_user_id__isnull=True).update(
             subscriber_user_id=run["user_id"]
         )
+        if not entity.timezone and country_timezone(entity.country_code):
+            Entity.objects.filter(id=entity.id, timezone__isnull=True).update(
+                timezone=country_timezone(entity.country_code)
+            )
     return made, joined
 
 
