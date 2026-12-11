@@ -243,15 +243,15 @@ def build_subscription_panel(cards: list[dict], summary: dict | None, anchor_dis
 
     _invoice = _panel_next_invoice(cards, enabled, bundle_codes, bundle_amount, fmt)
     next_invoice = _invoice["next_invoice"]
-    next_invoice_at = _invoice["at"]
     next_invoice_on = _invoice["on"]
+    renews_at = _invoice["renews_at"]
     recurring = _invoice["recurring"]
 
     trial_conversions = _panel_trial_conversions(enabled, fmt)
 
     upcoming_charges = _panel_upcoming_charges(
         cards, enabled, summary, bundle_name, bundle_codes, fmt,
-        next_invoice, next_invoice_at, next_invoice_on, recurring,
+        next_invoice, renews_at, next_invoice_on, recurring,
     )
 
     footer = _panel_footer(state, enabled, trial_conversions, total_fmt, fmt)
@@ -907,6 +907,15 @@ def _panel_next_invoice(cards, enabled, bundle_codes, bundle_amount, fmt) -> dic
     next_invoice_on = next(
         (c.get("period_end_long") for c in paid if c.get("period_end_long")), None
     )
+    # The date the customer is TOLD: the subscriber's billing date. It is later than
+    # ``next_invoice_at`` only while a handover's first charge is pending, which is taken on
+    # the old subscriber's paid-up date and runs to this one (``store.renewal_date_for_entity``).
+    renews_at = next((c.get("renews_at") for c in paid if c.get("renews_at")), None)
+    renews_on = next((c.get("renews_on_long") for c in paid if c.get("renews_on_long")), None)
+    if renews_at is not None and renews_on:
+        next_invoice_on = renews_on
+    else:
+        renews_at = next_invoice_at
 
     # A trial that CONVERTS BEFORE the invoice date is active by the time it is raised,
     # so the renewal bills it too — ``billable_codes_by_entity`` reads phases when the
@@ -953,6 +962,7 @@ def _panel_next_invoice(cards, enabled, bundle_codes, bundle_amount, fmt) -> dic
         "next_invoice": next_invoice,
         "at": next_invoice_at,
         "on": next_invoice_on,
+        "renews_at": renews_at,
         "recurring": recurring,
     }
 

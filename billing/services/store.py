@@ -500,6 +500,29 @@ def paid_through_for_entity(entity_id) -> datetime | None:
     return parked
 
 
+def renewal_date_for_entity(entity_id) -> datetime | None:
+    """The date THIS company next renews: its current subscriber's billing date.
+
+    The same as ``paid_through_for_entity`` except between a handover and its first charge.
+    That charge is taken on the old subscriber's paid-up date (``collect_at``) and runs to
+    the new subscriber's next billing date (``checkout._transfer_invoice``), and from then on
+    the company renews with their billing account. So the date the customer is told is that
+    billing date, not the paid-up one (user, 2026-12-11). Access and the first charge keep
+    reading the paid-up date. With no cycle yet the first charge anchors the subscriber at
+    the paid-up date itself, so that is their billing date.
+    """
+    group = billing_group_for_entity(entity_id)
+    if group is None:
+        return None
+    parked = _parked_through(entity_id, group.payer_user_id)
+    if parked is None or _card_period_covers(group, parked):
+        return group.paid_through
+    anchor, _currency = billing_cycle_for_user(group.payer_user_id)
+    if anchor is None:
+        return parked
+    return period_containing(_as_utc(anchor), parked - timedelta(microseconds=1)).end
+
+
 def _card_period_covers(group, parked: datetime) -> bool:
     """Whether the card's ``paid_through`` was bought for a company parked until ``parked``.
 

@@ -87,7 +87,7 @@ def get_module_cards(entity_id: str) -> list[dict]:
     # trial was invisible to Stripe, and a module cancelled out of a bundle had no
     # Stripe view at all because its line had been swapped down. The row plus
     # ``access.py`` answers every question this card asks, from one source.
-    rows, payer_id, paid_through = _module_rows_for_cards(entity_id, sub_store)
+    rows, payer_id, paid_through, renews_at = _module_rows_for_cards(entity_id, sub_store)
     # Past due is "payment failed" only once the customer has been told: a card held in its
     # grace while the payment PROCESSOR was failing was never asked (``dunning.customer_told``).
     # Read only when something is past due - most companies, most of the time, nothing is.
@@ -380,6 +380,15 @@ def get_module_cards(entity_id: str) -> list[dict]:
                 # compare dates to pick the EARLIEST next-invoice date across modules,
                 # and re-parsing "19 Aug 2026" to do it would be absurd.
                 "period_end": period_end,
+                # When a PAID module renews, for the panel's renewal date. Not the period
+                # end while a handover's first charge is pending - see
+                # ``store.renewal_date_for_entity``.
+                "renews_at": renews_at if subscription_status in ("active", "past_due") else None,
+                "renews_on_long": (
+                    fmt_day(renews_at)
+                    if renews_at and subscription_status in ("active", "past_due")
+                    else None
+                ),
                 # What converting THIS trial will charge on the spot, on top of the
                 # monthly rate. Filled by _forecast_conversion_charges AFTER this loop:
                 # the answer depends on the OTHER trials, because whichever converts
@@ -678,9 +687,10 @@ def _access_state_or_deny(entity_id) -> dict:
     return access_state
 
 def _module_rows_for_cards(entity_id, sub_store):
-    """``(rows, payer_id, paid_through)`` for the entity, or empties on a bad read."""
+    """``(rows, payer_id, paid_through, renews_at)`` for the entity, or empties on a bad read."""
     rows = {}
     paid_through = None
+    renews_at = None
     payer_id = None
     try:
         rows = {
@@ -696,9 +706,12 @@ def _module_rows_for_cards(entity_id, sub_store):
         )
         if payer_id:
             paid_through = sub_store.paid_through_for_entity(entity_id)
+            # The date it is TOLD it renews: its subscriber's billing date, which differs
+            # from ``paid_through`` only while a handover's first charge is pending.
+            renews_at = sub_store.renewal_date_for_entity(entity_id)
     except Exception:
         logger.exception("modules: could not read module rows for entity {}", entity_id)
-    return rows, payer_id, paid_through
+    return rows, payer_id, paid_through, renews_at
 
 def _told_of_failure(entity_id, now) -> bool:
     """``dunning.told_of_failure`` - imported at call time, like the rest of this module."""

@@ -79,7 +79,7 @@ class _TrialRow:
         self.app_access_until = self.trial_end
 
 
-def _card(app, monkeypatch, *, paid_through, row=None, has_access=False):
+def _card(app, monkeypatch, *, paid_through, row=None, has_access=False, renews_at=None):
     import billing.services.entity_modules as modules_mod
     from billing.services import cards as cards_mod
     from billing.services import store
@@ -95,6 +95,7 @@ def _card(app, monkeypatch, *, paid_through, row=None, has_access=False):
     monkeypatch.setattr(store, "paid_through_for_user", lambda uid: paid_through)
     # Same value per company: these cases describe an account with one card.
     monkeypatch.setattr(store, "paid_through_for_entity", lambda _e: paid_through)
+    monkeypatch.setattr(store, "renewal_date_for_entity", lambda _e: renews_at or paid_through)
     monkeypatch.setattr(f"{_CATALOG}.available_plans", lambda: [])
     monkeypatch.setattr(
         "billing.services.stripe_client.customer_default_payment_method",
@@ -123,6 +124,25 @@ def test_a_paid_module_inside_its_period_still_presents_as_active(app, monkeypat
     assert card["subscription_status"] == "active"
     assert card["can_cancel"] is True
     assert card["period_end_long"] is not None
+
+
+def test_a_handed_over_module_carries_its_subscribers_billing_date(app, monkeypatch):
+    """Paid up by the old subscriber to 20 days out; the new subscriber bills 30 days out.
+    The card keeps the paid-up date for access and carries the billing date to be shown."""
+    paid_through = datetime.now(UTC) + timedelta(days=20)
+    renews = datetime.now(UTC) + timedelta(days=30)
+    card = _card(app, monkeypatch, paid_through=paid_through, renews_at=renews)
+
+    assert card["subscription_status"] == "active"
+    assert card["period_end"] == paid_through
+    assert card["renews_at"] == renews
+    assert card["renews_on_long"] is not None and card["renews_on_long"] != card["period_end_long"]
+
+
+def test_a_lapsed_module_carries_no_renewal_date(app, monkeypatch):
+    card = _card(app, monkeypatch, paid_through=datetime.now(UTC) - timedelta(days=6))
+
+    assert card["renews_at"] is None and card["renews_on_long"] is None
 
 
 def test_a_payer_with_no_paid_through_has_no_live_paid_module(app, monkeypatch):

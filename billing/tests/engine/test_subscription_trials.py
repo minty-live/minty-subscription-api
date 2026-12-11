@@ -835,6 +835,7 @@ def test_module_card_surfaces_an_app_level_trial(app, monkeypatch):
     monkeypatch.setattr(store, "paid_through_for_user", lambda uid: None)
     # Same value per company: these cases describe an account with one card.
     monkeypatch.setattr(store, "paid_through_for_entity", lambda _e: None)
+    monkeypatch.setattr(store, "renewal_date_for_entity", lambda _e: None)
     monkeypatch.setattr(f"{_CATALOG}.available_plans", lambda: [])
     monkeypatch.setattr(
         "billing.services.stripe_client.customer_default_payment_method",

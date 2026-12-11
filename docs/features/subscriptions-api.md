@@ -789,6 +789,16 @@ company whose parked charge falls in or after its period off the invoice
 (`store.entities_awaiting_handover`), which billed the old payer's days and then the window
 again.
 
+**The renewal date shown is the current subscriber's billing date (the user, 2026-12-11).** The
+first charge after a handover runs from the old subscriber's paid-up date (`collect_at`) to the
+new subscriber's next billing date, and the company renews with their account from then on. So
+while that charge is pending the panel's `next_invoice.date` (the hub footer's "Your next
+subscription renewal date") and its Renewal row name that billing date
+(`store.renewal_date_for_entity`, carried on each paid card as `renews_at`/`renews_on_long`),
+not the paid-up date. Access and the first charge still read the paid-up date
+(`paid_through_for_entity`, `collect_at`). A subscriber with no cycle yet is anchored at the
+paid-up date by that first charge, so it is their billing date.
+
 **A deferred handover charge is chased like a renewal decline (the user's call).**
 `transfers.collect_due` voided a failed charge's invoice and retried hourly under a fresh key
 with no end, told the new payer nothing, and dunning — finding nothing open — thanked them for a

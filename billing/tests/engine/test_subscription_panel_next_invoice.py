@@ -81,6 +81,21 @@ def test_a_trial_converting_before_the_invoice_date_is_on_that_invoice(app):
     assert panel["total"] == "HKD\u00a0400"
 
 
+def test_a_handed_over_company_quotes_its_new_payers_billing_date(app):
+    """Between a handover and its first charge the card's period ends on the old payer's
+    paid-up date; the renewal the customer is told about is the new payer's billing date
+    (``renews_at``), which is when the company renews each month after (user, 2026-12-11)."""
+    renews = _PAID_THROUGH + timedelta(days=10)
+    card = _card("PAYMENT_REQUEST", "Payment Request", status="active", end=_PAID_THROUGH)
+    card["renews_at"] = renews
+    card["renews_on_long"] = renews.strftime("%d %b %Y")
+    panel = _panel(app, [card])
+
+    assert panel["next_invoice"]["date"] == "07 Sep 2026"
+    renewal = [c for c in panel["upcoming_charges"] if c["label"] == "Renewal"]
+    assert [(c["at"], c["date"]) for c in renewal] == [(renews, "07 Sep 2026")]
+
+
 def test_a_trial_converting_after_the_invoice_date_is_not(app):
     """The mirror case, and the reason this is not just "add every trial".
 

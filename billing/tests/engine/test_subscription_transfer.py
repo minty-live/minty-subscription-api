@@ -2023,6 +2023,51 @@ def test_a_card_renewed_after_the_parked_date_answers_for_itself(db_session):
     assert store.paid_through_for_entity(entity.id) == later
 
 
+def test_a_parked_company_renews_on_its_new_payers_billing_date(db_session):
+    """The first charge runs from the old payer's paid-up date (12 Sept) to the new payer's
+    billing date (1 Oct), so 1 Oct is the company's renewal date - not 12 Sept, the day that
+    first charge is taken (user, 2026-12-11)."""
+    from billing.services import store
+
+    _new, entity, _group_ = _parked_on_real_store(card_paid_through=PERIOD_END, anchor=ANCHOR)
+
+    assert store.paid_through_for_entity(entity.id) == PAID_THROUGH, "access is unchanged"
+    assert store.renewal_date_for_entity(entity.id) == PERIOD_END
+
+
+def test_a_parked_company_on_a_card_never_charged_renews_on_the_paid_up_date(db_session):
+    """No cycle yet: the first charge anchors the new payer at the paid-up date itself
+    (``_bill_transfer_in_house``), so that is their billing date."""
+    from billing.services import store
+
+    _new, entity, _group_ = _parked_on_real_store()
+
+    assert store.renewal_date_for_entity(entity.id) == PAID_THROUGH
+
+
+def test_a_parked_date_on_the_new_payers_billing_day_is_the_renewal_date(db_session):
+    """Today's company: paid up to 23 Dec by the old payer, and 23 Dec is the new payer's
+    billing day - the first charge is a full month, and 23 Dec is the renewal."""
+    from minty_db.models import SubscriptionTransfer
+
+    from billing.services import store
+
+    _new, entity, _group_ = _parked_on_real_store(card_paid_through=PAID_THROUGH, anchor=ANCHOR)
+    SubscriptionTransfer.objects.filter(entity_id=entity.id).update(collect_at=PERIOD_END)
+    store.set_group_paid_through(_group_.id, PERIOD_END)
+
+    assert store.renewal_date_for_entity(entity.id) == PERIOD_END
+
+
+def test_a_renewed_company_renews_on_its_cards_date(db_session):
+    from billing.services import store
+
+    later = PERIOD_END + timedelta(days=31)
+    _new, entity, _group_ = _parked_on_real_store(card_paid_through=later, anchor=ANCHOR)
+
+    assert store.renewal_date_for_entity(entity.id) == later
+
+
 def test_a_parked_company_is_left_off_the_new_payers_renewal_until_collected(db_session):
     """A renewal of the new payer's card before the charge date billed the company for the old
     payer's days, and the collection then billed the window again."""
