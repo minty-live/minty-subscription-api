@@ -224,11 +224,11 @@ Stripe card.
 
 ## Dashboard notices
 
-- [ ] Only two kinds are ever emitted: `past_due` (critical, only once
-      `dunning.told_of_failure`) and `pending_cancel` (warning — a PAID module cancelled and
-      still inside its paid period). No trial-ending / needs-card / needs-consent notice is ever
-      produced (removed 2026-10-01) — including for a cancelled free trial, which must read
-      nothing, not `pending_cancel`.
+- [ ] Only one kind is ever emitted: `past_due` (critical, only once
+      `dunning.told_of_failure`). A PAID module cancelled and still inside its paid period
+      reads nothing (`pending_cancel` removed 2026-12-11; the settings page shows it). No
+      trial-ending / needs-card / needs-consent notice is ever produced (removed 2026-10-01),
+      including for a cancelled free trial.
 - [ ] A notice-builder failure answers `{"items": []}` with 200 — the landing page never goes
       down over a bad notice.
 - [ ] `GET /{entity_id}/subscription-notice` honors the claimless-token-vs-path-membership rule

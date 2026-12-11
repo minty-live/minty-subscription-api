@@ -259,13 +259,14 @@ is now Flask's hand-over to minty-web's module page, a relative path:
 minty-web corrects; `/subscription/entities/{id}/modules` until phase 2, 2026-10-05). Flask's route was deleted 2026-10-06: Petty Cash's dashboard now reads this one server-side (Minty `services/subscription_api.py`, a five-minute token naming the viewer and the company), and minty-payment-request-web's landing calls it directly (`SUBSCRIPTION_API_URL`). It was
 `/entity/settings/module/{id}`, Flask's retired settings page.
 
-**Two kinds, no trial notices (the user's decision, 2026-10-01).** `billing/services/notices.py`
-emits `past_due` (critical; only once the customer has been told, `dunning.told_of_failure`) and
-`pending_cancel` (warning; a PAID module cancelled and still inside its paid period - a cancelled
-free trial also reads `pending_cancel` and is skipped by `trial_cancelled`). The trial kinds -
+**One kind: `past_due` (no trial notices since 2026-10-01, no cancellation notice since
+2026-12-11 - the user's decisions).** `billing/services/notices.py` emits `past_due` (critical;
+only once the customer has been told, `dunning.told_of_failure`). A PAID module cancelled and
+still inside its paid period (`pending_cancel`) says nothing: the customer chose it, and the
+settings page shows the cancellation and its access end. The trial kinds -
 `trial_ending`, `needs_card` / `needs_consent` (a trial that will not convert) and the lapsed
 trial's `needs_card` - were removed, with `TRIAL_ENDING_SOON_DAYS`. `entity_modules._NOTICE_ORDER`
-is `("past_due", "pending_cancel")` and doubles as the list of kinds: an emitted kind missing
+is `("past_due",)` and doubles as the list of kinds: an emitted kind missing
 there makes the sort raise, which the route turns into an empty notice. The trial-ending EMAIL
 (`notify.py`, event `trial_ending`) is unchanged and is what tells a payer about their trial.
 
@@ -275,7 +276,7 @@ trial writes `phase = scheduled_cancel` (kept as the internal "won't convert" fl
 change), the free days and access run on, and `renew` puts it back to `trial`, as many times as
 the admin likes until `trial_end` (`test_a_trial_untick_is_reversible_without_limit`). The
 module card keeps its flags (`trial_cancelled`, and `pending_cancel`/`cancel_at_period_end`,
-which `panel.py`'s billing-forward check and the notices read), and the subscriptions list
+which `panel.py`'s billing-forward check reads), and the subscriptions list
 (`portal._module_state`) answers `trialing` / "Trial ends" for it, never `cancelled`. minty-web
 reads `trial_cancelled` first: the card stays "Trial", the box unticked, and ticking it posts
 `renew`.
@@ -1129,8 +1130,9 @@ section **05·A** "Subscription Summary — all 36 module-status combinations" (
 
 It replaced Scenario 2-12 on 2026-09-28, and with them the hand-seeded Scenario 13 (past due, now
 M66) and Scenario 14 (nothing started, now M11); `seed_past_due.py` and `seed_no_trial.py` are
-gone. Each company is named `"<frame> <the design's company>"`, and the run's tag is prefixed as
-usual ("Ang - M44 Nexora Health Limited"). `_check_scripts` refuses at import:
+gone. Each company is named for its frame and the state it seeds, `"<frame> PC <state> · PR
+<state>"` (`_frame_name`; the design's company names were dropped 2026-12-11), and the run's tag
+is prefixed as usual ("Ang - M44 PC Active · PR Active"). `_check_scripts` refuses at import:
 - an unknown event kind, a code that doesn't fit its kind, or a future offset;
 - a name without its frame code, or a frame seeded twice;
 - any 05·A frame that is neither lived nor listed in `UNREACHABLE_05A`;

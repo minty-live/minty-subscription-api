@@ -3,16 +3,17 @@
 Nothing in the product told a customer their card had been declined — the settings
 page held all of it, and you only saw it if you went looking. This is the interruption:
 one modal, once per entity per login, on the Petty Cash dashboard and the Payment landing
-page. Two kinds only: ``past_due`` and a PAID module's ``pending_cancel``. Every trial
-notice was removed 2026-10-01 (the user's decision); the trial-ending email speaks instead.
+page. One kind only: ``past_due``. Every trial notice was removed 2026-10-01 (the user's
+decision; the trial-ending email speaks instead), and a PAID module's ``pending_cancel``
+2026-12-11 (the user's decision: the customer cancelled by choice; the settings page shows it).
 
 Three things are worth pinning down and none is the copy:
 
-* **Trials say nothing.** Running, won't-convert, lapsed or cancelled - no item.
+* **Trials and cancellations say nothing.** Running, won't-convert, lapsed or cancelled - no item.
 
-* **The list is the point.** A company can be past due on one module and winding down
-  another. Picking "the most important" one and hiding the rest would be a lie of
-  omission, so every applicable item appears, ordered by severity.
+* **The list is the point.** A company can be past due on more than one module. Picking
+  "the most important" one and hiding the rest would be a lie of omission, so every
+  applicable item appears.
 * **Only the payer is offered an action.** ``@require_subscription_payer`` refuses
   everyone else server-side, so showing a co-admin a "Pay now" button produces a click
   that fails. They are told who to ask instead.
@@ -162,15 +163,16 @@ def test_past_due_without_a_deadline_still_says_something_actionable(notices):
     assert "payment method" in result["items"][0]["detail"]
 
 
-def test_pending_cancel_reports_when_access_ends(notices):
+def test_a_cancelled_paid_module_says_nothing(notices):
+    """Removed 2026-12-11 by the user: the customer chose to cancel, so there is nothing to
+    warn them about. The settings page shows the cancellation and its access end."""
     result = notices(
-        [_card("PAYMENT_REQUEST", "Payment", pending_cancel=True, access_end_long="1 Sep 2026")]
+        [_card("PAYMENT_REQUEST", "Payment", subscription_status="active", has_access=True,
+               pending_cancel=True, access_end_long="1 Sep 2026")]
     )
 
-    item = result["items"][0]
-    assert item["kind"] == "pending_cancel"
-    assert "1 Sep 2026" in item["detail"]
-    assert "won't be billed again" in item["detail"]
+    assert result["items"] == []
+    assert result["severity"] is None
 
 
 # --- trials ---------------------------------------------------------------
@@ -209,32 +211,21 @@ def test_no_trial_produces_a_notice(notices):
 
 
 def test_every_applicable_item_appears_not_just_the_worst(notices):
-    """The whole reason this is a list: one company, two different problems."""
+    """The whole reason this is a list: one company, two modules past due. A third module
+    cancelled by choice adds nothing."""
     result = notices(
         [
-            _card("PETTY_CASH", "Petty Cash", pending_cancel=True,
-                  access_end_long="1 Sep 2026"),
+            _card("PETTY_CASH", "Petty Cash", subscription_status="past_due",
+                  access_end_long="19 Aug 2026"),
             _card("PAYMENT_REQUEST", "Payment", subscription_status="past_due",
                   access_end_long="19 Aug 2026"),
+            _card("OTHER", "Other", subscription_status="active", has_access=True,
+                  pending_cancel=True, access_end_long="1 Sep 2026"),
         ]
     )
 
-    assert len(result["items"]) == 2
+    assert [i["kind"] for i in result["items"]] == ["past_due", "past_due"]
     assert {i["module"] for i in result["items"]} == {"Petty Cash", "Payment"}
-
-
-def test_items_are_ordered_worst_first(notices):
-    """Card order is catalog order; the modal's order must be severity."""
-    result = notices(
-        [
-            _card("PETTY_CASH", "Petty Cash", pending_cancel=True,
-                  access_end_long="1 Sep 2026"),
-            _card("PAYMENT_REQUEST", "Payment", subscription_status="past_due",
-                  access_end_long="19 Aug 2026"),
-        ]
-    )
-
-    assert [i["kind"] for i in result["items"]] == ["past_due", "pending_cancel"]
     assert result["severity"] == "critical"
 
 

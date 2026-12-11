@@ -1,12 +1,12 @@
 """The in-app subscription notice: what an entity's landing page interrupts someone with.
 
 The port of Flask's ``blueprints/subscription/services/notices.py``. Deciding that a company
-is past due or winding down is subscription reasoning -- it reads phases, the dunning stamp
-and access ends -- derived from the same module cards the settings page renders.
+is past due is subscription reasoning -- it reads the dunning stamp and access ends --
+derived from the same module cards the settings page renders.
 
-TWO KINDS, and only two (the user's decision, 2026-10-01): ``past_due`` (a renewal failed and
-the customer has been told) and ``pending_cancel`` (a PAID module cancelled and winding down).
-Every trial notice -- the trial ending, a trial that will not convert for want of a card or of
+ONE KIND: ``past_due`` (a renewal failed and the customer has been told). The paid module's
+``pending_cancel`` notice was removed 2026-12-11 (the user's decision: a cancellation is the
+customer's own choice; the settings page shows it). Every trial notice -- the trial ending, a trial that will not convert for want of a card or of
 consent, a lapsed trial, a cancelled trial -- was removed. The trial-ending EMAIL
 (``notify.py``, ``trial_ending``) is what still tells a payer about their trial.
 
@@ -73,29 +73,10 @@ def build_subscription_notices(entity_id: str, user_id) -> dict:
                     "deadline": card.get("access_end_long"),
                 }
             )
-            continue
 
-        # 2. Winding down — a PAID module cancelled but still inside its paid period.
-        #    A cancelled free trial also reads ``pending_cancel``; that is a trial, and
-        #    trials get no notice.
-        if (
-            card.get("pending_cancel")
-            and card.get("access_end_long")
-            and not card.get("trial_cancelled")
-        ):
-            items.append(
-                {
-                    "kind": "pending_cancel",
-                    "severity": "warning",
-                    "module": name,
-                    "module_code": code,
-                    "title": f"{name} is ending",
-                    "detail": (
-                        f"Access until {card['access_end_long']}. It won't be billed again."
-                    ),
-                    "deadline": card.get("access_end_long"),
-                }
-            )
+        # A module cancelled by choice (``pending_cancel``) says nothing (the user,
+        # 2026-12-11): the customer decided it, so there is nothing to warn about; the
+        # settings page shows the cancellation and its access end.
 
     items.sort(key=lambda i: entity_modules._NOTICE_ORDER.index(i["kind"]))
 

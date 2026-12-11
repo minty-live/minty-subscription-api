@@ -82,8 +82,9 @@ MODULE_DISPLAY: dict[str, dict] = {
 
 # Ordering for the notice list, most severe first. The modal shows every item that
 # applies rather than picking one. It is also the list of every kind ``notices`` may
-# emit: a kind missing here makes the sort raise. Trial kinds were removed 2026-10-01.
-_NOTICE_ORDER = ("past_due", "pending_cancel")
+# emit: a kind missing here makes the sort raise. Trial kinds were removed 2026-10-01,
+# the paid module's ``pending_cancel`` 2026-12-11.
+_NOTICE_ORDER = ("past_due",)
 
 #: Session key holding the entity ids whose notice has already been shown this login
 #: (Flask's dashboard; kept as a name because ``notices`` spells it).
