@@ -158,3 +158,45 @@ def test_L2_is_a_card_fixed_after_stripe_gave_up_and_before_dunning_did(monkeypa
     monkeypatch.setattr(rs, name, value)
     with pytest.raises(SystemExit, match="L2 offsets are broken"):
         rs._check_scripts()
+
+
+def test_the_suspended_shape_is_m66_anchored_on_its_own_buys():
+    # M66 alone renews a month after ITS buys. Catalogue M66 buys at BOUGHT and leans on
+    # M44's anchor; alone that renewal is ~10 days AFTER the run, so nothing declines and
+    # the company comes out ACTIVE. Buying at ANCHOR_BUY puts the renewal inside the run,
+    # after FAILING moved it onto the declining card.
+    shape = rs.SCRIPTS["suspended"]
+    assert shape["tag"] == ""
+    [(name, script)] = shape["scenarios"]
+    assert name.startswith("M66 ")
+    buys = [when for kind, _code, when in script if kind == "buy"]
+    assert len(buys) == 2 and set(buys) == {rs.ANCHOR_BUY}
+    assert ("nominate", rs.FAILING_CARD, rs.FAILING) in script
+    assert rs.ANCHOR_BUY < rs.FAILING
+
+
+def test_the_daily_jobs_see_this_runs_trials_that_have_no_payer(monkeypatch):
+    # A trial has no payer until billing is confirmed (2026-10-08), so scoping close-trials
+    # by payer hid every unconfirmed trial: none ever expired, and a stale one CONVERTED the
+    # day its company confirmed billing (N23a, 2026-12-11). Scoped by company instead.
+    from types import SimpleNamespace
+
+    from billing.services import store
+
+    ours, theirs = "e-ours", "e-theirs"
+    rows = [
+        SimpleNamespace(entity_id=ours, payer_user_id=None),
+        SimpleNamespace(entity_id=ours, payer_user_id="payer"),
+        SimpleNamespace(entity_id=theirs, payer_user_id=None),
+        SimpleNamespace(entity_id=theirs, payer_user_id="someone"),
+    ]
+    monkeypatch.setattr(store, "due_trials", lambda *a, **k: rows)
+    monkeypatch.setattr(store, "trials_ending_between", lambda *a, **k: rows)
+    groups = [SimpleNamespace(payer_user_id="payer"), SimpleNamespace(payer_user_id="someone")]
+    monkeypatch.setattr(store, "groups_in_dunning", lambda *a, **k: groups)
+
+    with rs._scoped_to_payer("payer", {ours}):
+        assert [r.entity_id for r in store.due_trials(None)] == [ours, ours]
+        assert [r.entity_id for r in store.trials_ending_between(None, None)] == [ours, ours]
+        assert store.groups_in_dunning() == [groups[0]]
+    assert store.due_trials(None) == rows

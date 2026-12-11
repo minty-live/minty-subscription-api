@@ -1138,6 +1138,26 @@ usual ("Ang - M44 Nexora Health Limited"). `_check_scripts` refuses at import:
 
 `billing/tests/test_replay_catalogue.py` pins all of these.
 
+**Companies are made as the app makes them (2026-12-11).** `--setup` makes the payer each
+company's admin AND subscriber (`entities.subscriber_user_id`, `_make_companies`), and fills in
+the payer on an earlier run's company that has none. A `consent` event is the app's confirm:
+`_pick_account`, then `checkout.activate_entity_billing` (`_consent`), which stamps the payer on
+the trial's rows. Before that fix, the trial-only companies were view-only in the hub, and every
+confirmed trial (the N-frames, C1's conversions) expired at term end instead of converting.
+`billing/tests/engine/test_replay_subscriber.py` pins both. The payer signs in with the code
+Minty emails, not a password.
+
+**The daily jobs see the run's trials by COMPANY (2026-12-11).** `_scoped_to_payer` narrows
+close-trials and the trial-ending warning to the run's companies, and dunning to its payer. It
+used to narrow all three by `payer_user_id`, which an unconfirmed trial does not have: no lapsed
+trial ever expired (M13, M23, M3x read `trial` with a past end), and N23a's stale Payment Request
+trial CONVERTED the day its company confirmed billing. The app's own pass is unscoped and never
+did this.
+
+**`--run suspended` (2026-12-11)** is M66 on a payer of its own: both modules suspended, for
+one tester. It buys at `ANCHOR_BUY` itself, because catalogue M66 renews on M44's anchor and,
+alone, its renewal would fall after the run and it would come out active.
+
 **Offsets.** They are in days before the run's last day, which is noon UTC:
 
 | Name | Offset | Meaning |

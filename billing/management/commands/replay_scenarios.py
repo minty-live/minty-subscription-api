@@ -444,6 +444,17 @@ UNREACHABLE_05A = {
     "N22a": _TOGETHER, "N22b": _TOGETHER,
 }
 
+# M66 on a payer of its own (2026-12-11): both modules suspended, for one tester. Catalogue M66
+# buys at BOUGHT and renews on M44's anchor; alone, its renewal would fall ~10 days after the
+# run and it would come out ACTIVE. So it buys at ANCHOR_BUY itself: R lands inside the run,
+# after FAILING has moved it onto the declining card.
+SUSPENDED = [
+    ("M66 Halcyon Labs Limited", [
+        ("buy", PC, ANCHOR_BUY), ("buy", PR, ANCHOR_BUY),
+        ("nominate", FAILING_CARD, FAILING), ("rename", FAILING_ACCOUNT, FAILING),
+    ]),
+]
+
 # Scenario 1 — four months, four companies, one account.
 #
 # The anchor is set by the FIRST charge (day 0, Steady Co), so every company on this
@@ -888,6 +899,11 @@ SCRIPTS = {
         "label": "The 05·A catalogue — one company per module-status combination",
         "tag": "",
         "scenarios": CATALOGUE,
+    },
+    "suspended": {
+        "label": "M66 alone - both modules suspended, on its own payer",
+        "tag": "",
+        "scenarios": SUSPENDED,
     },
     "lifecycle": {
         "label": "Scenario 1 — four companies living four months on one account",
@@ -1564,7 +1580,7 @@ def _entities(run: dict) -> dict:
 # --- setup ------------------------------------------------------------------
 
 def setup(run: dict) -> None:
-    from minty_db.models import CurrencyInfo, Entity, User, UserEntity
+    from minty_db.models import CurrencyInfo, User
 
     from billing.services import store
     from billing.services.stripe_client import get_stripe
@@ -1642,28 +1658,54 @@ def setup(run: dict) -> None:
         hkd_id = CurrencyInfo.objects.filter(currency_code="HKD").values_list("id", flat=True).first()
         if hkd_id is None:
             raise SystemExit("currency_info has no HKD row: load the reference data first")
-        made = 0
-        for original, _script in run["scenarios"]:
-            name = _clone_name(run, original)
-            if Entity.objects.filter(name=name).exists():
-                continue
-            Entity.objects.create(
-                id=str(uuid.uuid4()), name=name, country_code="HK", currency_id=hkd_id,
-                status="disconnected",
-            )
-            made += 1
-
-        joined = 0
-        now = datetime.now(UTC)
-        for entity in _entities(run).values():
-            if not UserEntity.objects.filter(user_id=run["user_id"], entity_id=entity.id).exists():
-                UserEntity.objects.create(
-                    user_id=run["user_id"], entity_id=entity.id, role="admin",
-                    approved=True, joined_at=now, created_at=now,
-                )
-                joined += 1
+        made, joined = _make_companies(run, hkd_id)
         print(f"created {made} entities, +{joined} membership(s); "
-              f"sign in as {run['email']} / {PASSWORD}")
+              f"sign in as {run['email']} with the code Minty emails")
+
+
+def _make_companies(run: dict, currency_id) -> tuple[int, int]:
+    """The run's companies, each made as the app makes one: the payer is its admin and its
+    SUBSCRIBER (``entities.subscriber_user_id``, the creator from creation - owner,
+    2026-11-13). Without one a company is view-only, so nobody could tick, confirm or
+    activate a trial-only scenario. A company an earlier run made with no subscriber gets
+    the payer; one somebody holds keeps them. Returns (companies made, memberships added)."""
+    from minty_db.models import Entity, UserEntity
+
+    made = 0
+    for original, _script in run["scenarios"]:
+        name = _clone_name(run, original)
+        if Entity.objects.filter(name=name).exists():
+            continue
+        Entity.objects.create(
+            id=str(uuid.uuid4()), name=name, country_code="HK", currency_id=currency_id,
+            status="disconnected", subscriber_user_id=run["user_id"],
+        )
+        made += 1
+
+    joined = 0
+    now = datetime.now(UTC)
+    for entity in _entities(run).values():
+        if not UserEntity.objects.filter(user_id=run["user_id"], entity_id=entity.id).exists():
+            UserEntity.objects.create(
+                user_id=run["user_id"], entity_id=entity.id, role="admin",
+                approved=True, joined_at=now, created_at=now,
+            )
+            joined += 1
+        Entity.objects.filter(id=entity.id, subscriber_user_id__isnull=True).update(
+            subscriber_user_id=run["user_id"]
+        )
+    return made, joined
+
+
+def _consent(entity, user, run: dict) -> None:
+    """Confirm a trial's billing as the app does: the company on an account (the picker's
+    move), then ``activate_entity_billing`` - payer, account and consent together. Recording
+    consent alone (as before 2026-12-11) left the trial with no payer, and a trial with no
+    payer EXPIRES at term end instead of converting."""
+    from billing.services.checkout import activate_entity_billing
+
+    _pick_account(entity, run)
+    activate_entity_billing(entity, user)
 
 
 def _werkzeug_pbkdf2(password: str, iterations: int = 600000) -> str:
@@ -1735,8 +1777,11 @@ def _buy(run: dict, entity, user, code: str) -> list[str]:
 
 
 @contextmanager
-def _scoped_to_payer(user_id: str):
-    """Narrow the global daily jobs to ONE payer, for the duration of one call.
+def _scoped_to_payer(user_id: str, entity_ids: set[str]):
+    """Narrow the global daily jobs to ONE run, for the duration of one call: trials by the
+    run's COMPANIES, dunning by its payer. A trial has no payer until billing is confirmed
+    (2026-10-08), so scoping trials by payer hid every unconfirmed one: none ever expired,
+    and a stale one CONVERTED the day its company confirmed billing (N23a, 2026-12-11).
 
     `run_renewals` takes a scope and this script has always passed it. The other three
     jobs do not, and ran across EVERY payer in the database on this run's injected clock.
@@ -1751,17 +1796,18 @@ def _scoped_to_payer(user_id: str):
     from billing.services import store
 
     names = {
-        "due_trials": "payer_user_id",             # close-trials
-        "trials_ending_between": "payer_user_id",  # notify-trial-ending
-        "groups_in_dunning": "payer_user_id",      # retry-dunning
+        "due_trials": ("entity_id", entity_ids),             # close-trials
+        "trials_ending_between": ("entity_id", entity_ids),  # notify-trial-ending
+        "groups_in_dunning": ("payer_user_id", {str(user_id)}),  # retry-dunning
     }
     original = {name: getattr(store, name) for name in names}
 
-    def _only_ours(fn, attr):
+    def _only_ours(fn, key):
+        attr, allowed = key
         def wrapped(*args, **kwargs):
             return [
                 row for row in fn(*args, **kwargs)
-                if str(getattr(row, attr, None)) == str(user_id)
+                if str(getattr(row, attr, None)) in allowed
             ]
         return wrapped
 
@@ -1786,6 +1832,8 @@ def _daily_jobs(run: dict, today: datetime, log: list[str]) -> None:
     from billing.services.access_sweep import sweep_expired_module_access
     from billing.services.checkout import convert_or_expire_due_trials, notify_trials_ending
 
+    ours = {str(entity.id) for entity in _entities(run).values()}
+
     def _step(label: str, fn) -> dict | None:
         """Run one job, log what it did, and never let it poison the rest of the run.
 
@@ -1796,7 +1844,7 @@ def _daily_jobs(run: dict, today: datetime, log: list[str]) -> None:
         poisoned session is worth far more than the day that caused it.
         """
         try:
-            with _scoped_to_payer(run["user_id"]):
+            with _scoped_to_payer(run["user_id"], ours):
                 return fn()
         except Exception as exc:
             log.append(f"    !! {label}: {exc}")
@@ -1993,8 +2041,7 @@ def replay(run: dict, dry: bool = False) -> None:
                         # fall back on at the charge.
                         # The account first, as the app asks for it: authorising billing
                         # for a company on no account is refused.
-                        _pick_account(entity, run)
-                        store.record_billing_consent(entity.id, run["user_id"], "confirmed")
+                        _consent(entity, user, run)
                         log.append(f"    consent billing authorised for {name[:32]}")
                     elif kind == "card":
                         pm = _set_card(run, code)
