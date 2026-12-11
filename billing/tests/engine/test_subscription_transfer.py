@@ -74,7 +74,8 @@ def _user(User, uid, email, approved):
 class _Row:
     """An ``entity_module_subscription`` stand-in — only the fields the rules read."""
 
-    def __init__(self, code="PAYMENT_REQUEST", phase="active", ext_state=None, ext_amount=None):
+    def __init__(self, code="PAYMENT_REQUEST", phase="active", ext_state=None, ext_amount=None,
+                 first_billed_at=None):
         self.entity_id = ENTITY
         self.function_code = code
         self.phase = phase
@@ -82,6 +83,8 @@ class _Row:
         self.extension_state = ext_state
         self.extension_amount = ext_amount
         self.billed_through = None
+        self.first_billed_at = first_billed_at
+        self.trial_end = None
 
 
 def _trial_row(code="PETTY_CASH", phase="trial", days=14):
@@ -224,6 +227,88 @@ def test_an_unbilled_cancellation_charge_blocks_it(db_session, monkeypatch):
     )
     reasons = transfers.transfer_blockers(ENTITY, from_user_id=OLD, to_user_id=NEW)
     assert any("Un-cancel it" in r for r in reasons)
+
+
+BILLED = datetime(2027, 6, 12, tzinfo=UTC)
+REVERT = "Revert the cancellation"
+
+
+def _cancelling(code="PAYMENT_REQUEST"):
+    """A PAID module cancelled to the end of its period - the portal's "cancelled"."""
+    return _Row(code=code, phase="scheduled_cancel", first_billed_at=BILLED)
+
+
+def test_a_cancelling_module_blocks_it(db_session, monkeypatch):
+    """No handover during a cancellation (the user, 2026-12-11): revert it first."""
+    transfers, _ = _wire(
+        monkeypatch, db_session,
+        rows=[_Row(code="PETTY_CASH"), _cancelling()],
+    )
+    reasons = transfers.transfer_blockers(ENTITY, from_user_id=OLD, to_user_id=NEW)
+    assert reasons and REVERT in reasons[0]
+
+
+def test_a_cancelling_module_refuses_the_offer_and_sends_nothing(db_session, monkeypatch):
+    from minty_db.models import SubscriptionTransfer
+
+    transfers, _ = _wire(
+        monkeypatch, db_session,
+        rows=[_Row(code="PETTY_CASH"), _cancelling()],
+    )
+    ok, msg, offer = transfers.offer_transfer(OLD, ENTITY, NEW)
+    assert ok is False and REVERT in msg and offer is None
+    assert not SubscriptionTransfer.objects.filter(entity_id=ENTITY).exists()
+
+
+def test_a_cancellation_after_the_offer_refuses_the_accept_but_keeps_the_offer(
+    db_session, monkeypatch,
+):
+    """Not fatal: the sender can revert the cancellation and the offer is still there."""
+    transfers, calls = _wire(
+        monkeypatch, db_session,
+        rows=[_Row(code="PETTY_CASH"), _cancelling()],
+    )
+    offer = _offer(db_session, transfers)
+
+    ok, msg, _ = transfers.respond_to_transfer(NEW, offer.id, accept=True)
+    offer.refresh_from_db()
+
+    assert ok is False and REVERT in msg
+    assert offer.status == "pending"
+    assert calls["charges"] == []
+
+
+def test_an_unticked_trial_is_not_a_cancellation(db_session, monkeypatch):
+    """A trial set not to continue reads as the trial it is (portal: "free trial")."""
+    trial = _trial_row(phase="scheduled_cancel")
+    transfers, _ = _wire(monkeypatch, db_session, rows=[_Row(), trial])
+    reasons = transfers.transfer_blockers(ENTITY, from_user_id=OLD, to_user_id=NEW)
+    assert not any(REVERT in r for r in reasons)
+
+
+def test_an_unbilled_cancellation_charge_is_told_once(db_session, monkeypatch):
+    """The extension's own sentence already says un-cancel; no second one beside it."""
+    row = _cancelling()
+    row.extension_state, row.extension_amount = "pending", 2746
+    transfers, _ = _wire(monkeypatch, db_session, rows=[_Row(code="PETTY_CASH"), row])
+    reasons = transfers.transfer_blockers(ENTITY, from_user_id=OLD, to_user_id=NEW)
+    assert any("Un-cancel it" in r for r in reasons)
+    assert not any(REVERT in r for r in reasons)
+
+
+def test_a_handover_already_charging_is_not_refused_for_its_own_declines(
+    db_session, monkeypatch,
+):
+    """The accept itself winds down the modules the recipient declined; a retry of a
+    charging/charged offer must not then refuse itself for them."""
+    transfers, _ = _wire(
+        monkeypatch, db_session,
+        rows=[_Row(code="PETTY_CASH"), _cancelling()],
+    )
+    reasons = transfers.transfer_blockers(
+        ENTITY, from_user_id=OLD, to_user_id=NEW, refuse_cancelling=False,
+    )
+    assert not any(REVERT in r for r in reasons)
 
 
 def test_a_module_on_trial_no_longer_blocks_it(db_session, monkeypatch):

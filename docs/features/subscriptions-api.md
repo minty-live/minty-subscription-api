@@ -82,6 +82,10 @@ What follows from that:
 - A handover before billing is confirmed (`transfers._complete_unconfirmed`) moves only the
   column: no charge, consent, nomination or module change, and no money blockers. The recipient
   must still be an approved admin.
+- No handover during a cancellation (the user, 2026-12-11): `transfers._blockers_cancelling`
+  refuses the offer, the subscriber-options screen and a pending accept while a PAID module is
+  `scheduled_cancel` (the portal's "cancelled") - "Revert the cancellation first". An unticked
+  trial is not a cancellation. minty-web's row ⋮ hides Request transfer in the same state.
 
 **One wrinkle, and it is load-bearing: in the wizard the confirm comes FIRST.** The billing
 sheet is step 2 and the module rows are created at step 9, so somebody can have confirmed

@@ -126,7 +126,9 @@ def _aware(value: datetime | None) -> datetime | None:
 # --- refusals -------------------------------------------------------------------
 
 
-def transfer_blockers(entity_id, *, from_user_id, to_user_id) -> list[str]:
+def transfer_blockers(
+    entity_id, *, from_user_id, to_user_id, refuse_cancelling: bool = True
+) -> list[str]:
     """Every reason this handover must be refused, as complete sentences.
 
     Sentences rather than codes because the payer portal shows the server's words
@@ -144,6 +146,10 @@ def transfer_blockers(entity_id, *, from_user_id, to_user_id) -> list[str]:
     the days between — the payer can enter dunning, a module can be cancelled or go to
     trial, the nominee can be demoted or deactivated, a card can be removed — and nothing
     else would notice.
+
+    ``refuse_cancelling=False`` drops the cancellation check, for an accept re-entered on an
+    offer already charging or charged: that accept winds down the modules the recipient
+    declined itself (``_decline_modules``), so a retry must not refuse itself for them.
     """
     # Built in FOUR groups, appended in the order the docstring above commits to. The
     # sequence is the contract: callers answer with ``reasons[0]`` and the portal shows
@@ -160,6 +166,9 @@ def transfer_blockers(entity_id, *, from_user_id, to_user_id) -> list[str]:
         return reasons + _blockers_recipient(entity_id, to_user_id)
 
     reasons += _blockers_money_settled(rows, from_user_id, to_user_id)
+
+    if refuse_cancelling:
+        reasons += _blockers_cancelling(rows)
 
     # 4. A TRIAL IS NO LONGER A REFUSAL. It used to be, for three reasons, and all three
     #    have since been dealt with:
@@ -627,6 +636,7 @@ def respond_to_transfer(
         offer.entity_id,
         from_user_id=offer.from_user_id,
         to_user_id=offer.to_user_id,
+        refuse_cancelling=offer.status == STATUS_PENDING,
     )
     if reasons:
         if _is_fatal(reasons):
@@ -1708,6 +1718,34 @@ def _blockers_anything_to_hand_over(entity_id) -> list[str]:
             "Subscribe a module first, then it can be handed over."
         )
     return reasons
+
+def _blockers_cancelling(rows) -> list[str]:
+    """No handover while a module is cancelling (the user, 2026-12-11): revert it first.
+
+    "Cancelling" is what the portal calls ``cancelled``: a PAID module set to stop at the end
+    of its period (``scheduled_cancel`` once billed). A trial unticked so it won't continue
+    is the same phase but still a trial (``portal._module_state``), and is not refused.
+    A pending cancel-extension is already refused, with its own sentence, by
+    ``_blockers_money_settled`` - one reason is enough.
+    """
+    if any(
+        row.extension_state == EXT_PENDING and (row.extension_amount or 0) > 0
+        for row in rows
+    ):
+        return []
+    cancelling = [
+        row
+        for row in rows
+        if row.phase == PHASE_SCHEDULED_CANCEL
+        and not (row.first_billed_at is None and row.trial_end is not None)
+    ]
+    if cancelling:
+        return [
+            "A module here is cancelling. Revert the cancellation first, then you can "
+            "hand the entity over."
+        ]
+    return []
+
 
 def _blockers_money_settled(rows, from_user_id, to_user_id) -> list[str]:
     """Whether any money is still in flight on either side of the handover."""
