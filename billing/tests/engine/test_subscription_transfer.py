@@ -1950,7 +1950,7 @@ def test_the_flip_is_all_or_nothing(db_session, monkeypatch):
 # parked on ``collect_at``, where the old payer's money runs out.
 
 
-def _parked_on_real_store(*, card_paid_through=None):
+def _parked_on_real_store(*, card_paid_through=None, anchor=None):
     import uuid
 
     from minty_db.models import SubscriptionTransfer
@@ -1966,6 +1966,9 @@ def _parked_on_real_store(*, card_paid_through=None):
     store.upsert_module_row(entity.id, "PAYMENT_REQUEST", new.id, phase="active")
     if card_paid_through is not None:
         store.set_group_paid_through(group.id, card_paid_through)
+    if anchor is not None:
+        store.upsert_customer_mapping(new.id, f"cus_{uuid.uuid4().hex[:8]}")
+        store.start_billing_cycle(new.id, anchor, "hkd")
     SubscriptionTransfer.objects.create(
         entity_id=entity.id, from_user_id=old.id, to_user_id=new.id, status="accepted",
         expires_at=NOW + timedelta(days=7), collect_at=PAID_THROUGH,
@@ -1986,11 +1989,36 @@ def test_a_parked_handover_is_paid_through_where_the_old_payers_money_ends(db_se
                                 period_end=store.paid_through_for_entity(entity.id))
 
 
-def test_a_card_paid_further_than_the_parked_window_answers_for_itself(db_session):
+def test_a_card_paid_further_than_the_parked_window_does_not_cover_the_company(db_session):
+    """The card's own period began BEFORE the parked date, so its renewal left this company
+    off (``entities_awaiting_handover``): the card's later date was bought for its OTHER
+    companies. Reading it here (2026-12-11, a company handed over and straight back) moved
+    the second handover's charge to the card's date and left the days between unbilled."""
+    from billing.services import store
+
+    _new, entity, group = _parked_on_real_store(card_paid_through=PERIOD_END, anchor=ANCHOR)
+
+    assert store.paid_through_for_entity(entity.id) == PAID_THROUGH
+    assert store.billing_group(group.id).paid_through == PERIOD_END, "the card's date is untouched"
+
+
+def test_a_card_without_a_cycle_does_not_cover_the_parked_company(db_session):
+    """No anchor: nothing shows the card's date was ever billed for this company."""
     from billing.services import store
 
     later = PAID_THROUGH + timedelta(days=20)
     _new, entity, _group_ = _parked_on_real_store(card_paid_through=later)
+
+    assert store.paid_through_for_entity(entity.id) == PAID_THROUGH
+
+
+def test_a_card_renewed_after_the_parked_date_answers_for_itself(db_session):
+    """A renewal whose period starts after the parked date bills the company as normal, so
+    the card's date is the company's - even while the parked window is still owed."""
+    from billing.services import store
+
+    later = PERIOD_END + timedelta(days=31)               # 1 Oct - 1 Nov began after 12 Sept
+    _new, entity, _group_ = _parked_on_real_store(card_paid_through=later, anchor=ANCHOR)
 
     assert store.paid_through_for_entity(entity.id) == later
 

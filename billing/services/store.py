@@ -30,7 +30,7 @@ by ``_id`` before it is stored on a row or compared with one.
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from django.db import IntegrityError, transaction
 from django.db.models import Exists, OuterRef, Q
@@ -52,7 +52,7 @@ from minty_db.models import (
 
 from billing.services import invoice_number
 from billing.services._log import logger
-from billing.services.billing import plan_code
+from billing.services.billing import period_containing, plan_code
 from billing.services.constants import (
     EXT_INVOICED,
     EXT_PENDING,
@@ -495,9 +495,30 @@ def paid_through_for_entity(entity_id) -> datetime | None:
     if group is None:
         return None
     parked = _parked_through(entity_id, group.payer_user_id)
-    if parked is not None and (group.paid_through is None or parked > group.paid_through):
-        return parked
-    return group.paid_through
+    if parked is None or _card_period_covers(group, parked):
+        return group.paid_through
+    return parked
+
+
+def _card_period_covers(group, parked: datetime) -> bool:
+    """Whether the card's ``paid_through`` was bought for a company parked until ``parked``.
+
+    A CARD PAID FURTHER THAN THE PARKED DATE IS NOT ENOUGH (2026-12-11). The renewal leaves
+    a parked company off every period that starts at or before its ``collect_at``
+    (``entities_awaiting_handover``), so a card whose current period began before that date
+    was paid for its OTHER companies, not this one. Reading its date here handed a company
+    over and straight back with the second charge parked on the first recipient's card date,
+    and the days between were never billed. Only a period that began after the parked date
+    can have billed the company. No anchor means no cycle, and nothing shows it was billed.
+    """
+    if group.paid_through is None or _as_utc(group.paid_through) <= parked:
+        return False
+    anchor, _currency = billing_cycle_for_user(group.payer_user_id)
+    if anchor is None:
+        return False
+    paid_through = _as_utc(group.paid_through)
+    current = period_containing(_as_utc(anchor), paid_through - timedelta(microseconds=1))
+    return current.start > parked
 
 
 def _as_utc(value: datetime | None) -> datetime | None:

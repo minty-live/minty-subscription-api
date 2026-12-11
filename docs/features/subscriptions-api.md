@@ -781,8 +781,10 @@ written before the charge), an already-paying payer's new card, a zero-total or 
 left the card with no date: never renewed, and read as no access at all.
 `checkout._establish_card_cycle(group, first_charge, period)` — the trial rule, judged on the
 CARD — now runs on every paid return. A PARKED handover's company is paid through its
-`collect_at` (`store.paid_through_for_entity` answers the later of the card's date and that), so
-a brand-new payer's company is no longer switched off at accept; and the renewal leaves a
+`collect_at` (`store.paid_through_for_entity`; the card's later date counts only once a period of
+the card that began AFTER `collect_at` has billed the company - 2026-12-11: a company handed over
+and straight back read the first recipient's card date, parked the second charge there and left
+the days between unbilled), so a brand-new payer's company is no longer switched off at accept; and the renewal leaves a
 company whose parked charge falls in or after its period off the invoice
 (`store.entities_awaiting_handover`), which billed the old payer's days and then the window
 again.
