@@ -91,8 +91,8 @@ minty-accounts-api's authentication.md section 3.3 is the whole design.
 - **minty-onboarding-api → this service** (the wizard's card routes and `trials/start`, which
   its `POST /finalize` calls — 2026-10-06): the caller's own bearer, forwarded verbatim
   (`core/subscription_client.py` there) — no service credential to leak or scope wrongly.
-- **This service → Flask** (`invite-admin`): the same, through `core/flask_client.py`, the
-  only module that calls Flask.
+- **This service → accounts-api** (`transfer/invite`'s invitation): the same, through
+  `core/flask_client.py`, the only module that calls it.
 
 ## What this service never does
 

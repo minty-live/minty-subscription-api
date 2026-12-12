@@ -1845,6 +1845,58 @@ def transfer_entity_payer(entity_id, new_payer_user_id, *, billed_through=None) 
     return moved
 
 
+def make_admin_member(entity_id, user_id, *, invitation_id=None, now) -> None:
+    """The recipient of a handover joins the entity as an ADMIN (the owner, 2026-12-12:
+    accepting the transfer = accepting the invitation, as admin and subscriber).
+
+    Mirrors minty-accounts-api ``hub/invitations.py::accept_invitation`` - the membership row
+    (created, or an existing one approved and raised), the account approved, the invitation
+    ``accepted`` - so a transfer accepted here leaves the same rows an accepted invitation
+    does. Only RAISES: a member already at admin or above (a super_admin) keeps their role.
+
+    Runs inside the caller's ``transaction.atomic()`` (``transfers._complete``), so the
+    membership lands with the payer flip or not at all.
+    """
+    from minty_db.models import Invitation, User, UserEntity
+
+    from core.policy import Role, role_at_least
+
+    if not entity_id or not user_id:
+        raise ValueError("make_admin_member needs an entity and a user")
+    row = UserEntity.objects.filter(user_id=str(user_id), entity_id=str(entity_id)).first()
+    if row is None:
+        UserEntity.objects.create(
+            user_id=str(user_id), entity_id=str(entity_id), role=Role.ADMIN.value,
+            approved=True, joined_at=now,
+        )
+        logger.info("store: user {} joined entity {} as admin (handover)", user_id, entity_id)
+    else:
+        role = row.role if role_at_least(row.role, Role.ADMIN.value) else Role.ADMIN.value
+        UserEntity.objects.filter(user_id=str(user_id), entity_id=str(entity_id)).update(
+            role=role, approved=True, joined_at=row.joined_at if row.approved else now,
+        )
+        if role != row.role:
+            logger.info(
+                "store: user {} raised from {} to admin on entity {} (handover)",
+                user_id, row.role, entity_id,
+            )
+    User.objects.filter(id=str(user_id)).update(approved=True)
+    if invitation_id:
+        Invitation.objects.filter(id=str(invitation_id), status="pending").update(
+            status="accepted", accepted_at=now
+        )
+
+
+def close_invitation(invitation_id, status: str) -> None:
+    """End the invitation sent with a handover that ended without an accept (declined or
+    withdrawn -> ``revoked``, lapsed -> ``expired``): its link must not let anybody in
+    once the offer it came with is gone. Only a PENDING one; an accepted one stays."""
+    from minty_db.models import Invitation
+
+    if invitation_id:
+        Invitation.objects.filter(id=str(invitation_id), status="pending").update(status=status)
+
+
 def establish_entity_payer(entity_id, payer_user_id) -> str:
     """Stamp the entity's FIRST subscriber onto every module row that has none.
 

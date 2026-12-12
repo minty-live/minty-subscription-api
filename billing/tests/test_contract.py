@@ -16,12 +16,12 @@ from billing.api.onboarding import ROUTES as ONBOARDING_ROUTES
 
 pytestmark = pytest.mark.django_db
 
-#: The fifteen ``/api/me/*`` paths of Flask's routes/portal.py (entity-payment-method
-#: answers GET and POST, hence sixteen operations on fifteen paths).
+#: Fourteen of the fifteen ``/api/me/*`` paths of Flask's routes/portal.py (entity-payment-method
+#: answers GET and POST). The fifteenth, ``subscriptions/invite-admin``, became
+#: ``subscriptions/transfer/invite`` (the owner, 2026-12-12: invite + transfer in one step).
 FLASK_PORTAL_PATHS = {
     "/subscriptions",
     "/subscriptions/subscriber-options",
-    "/subscriptions/invite-admin",
     "/subscriptions/transfer",
     "/subscriptions/transfer/respond",
     "/subscriptions/transfer/cancel",
@@ -51,6 +51,7 @@ FLASK_PORTAL_PATHS = {
 #: "Invoice PDF", drawn as Figma 09-A: Flask linked Stripe's hosted page.
 ADDED_PORTAL_PATHS = {
     "/subscriptions/transfer/seen",
+    "/subscriptions/transfer/invite",
     "/billing/accounts",
     "/billing/accounts/update",
     "/billing/accounts/default-card",
@@ -102,12 +103,13 @@ FLASK_ONBOARDING_PATHS = {
 REMOVED_ONBOARDING_PATHS = {"/payment-method/setup", "/payment-method/complete"}
 
 
-def test_the_portal_carries_flasks_fifteen_paths():
+def test_the_portal_carries_flasks_paths_less_invite_admin():
     served = {p for _, p in ME_ROUTES}
     assert served == FLASK_PORTAL_PATHS | ADDED_PORTAL_PATHS
-    # Every one of Flask's is still here: an addition must never be a replacement.
+    # Every one of Flask's is still here, but invite-admin (replaced 2026-12-12, by the owner).
     assert FLASK_PORTAL_PATHS <= served
-    # Flask's sixteen operations plus the eight added paths (one operation each).
+    assert "/subscriptions/invite-admin" not in served
+    # Flask's fifteen operations kept plus the nine added paths (one operation each).
     assert len(ME_ROUTES) == 24
     assert ("GET", "/billing/entity-payment-method") in ME_ROUTES
     assert ("POST", "/billing/entity-payment-method") in ME_ROUTES

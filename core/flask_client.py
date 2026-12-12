@@ -6,7 +6,7 @@ Part 2 moves the subscription engine here whole; Flask keeps identity and the
 company (Part 3 moves those). Two things the portal does are the company's, not the
 subscription's, so they stay behind Flask's routes until then:
 
-  * ``POST /api/me/subscriptions/invite-admin`` - inviting an administrator to a company
+  * ``POST /api/me/subscriptions/transfer/invite`` - inviting an administrator to a company
     you pay for. The invitation row, the email and the accept link are Flask's
     (``blueprints/user_management``), so this service forwards the call to
     ``POST /api/onboarding/invite`` there.

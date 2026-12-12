@@ -72,9 +72,9 @@ Stripe card.
       action or job that writes `entity_module_subscription.payer_user_id` from nothing
       (`store.establish_entity_payer` and `transfer_entity_payer` are the only writers).
 - [ ] Non-ASCII email (Korean, accents) on `me`/`onboarding` `payment-methods/confirm`,
-      `billing/accounts/update`, and `subscriptions/invite-admin` → 422 "Email can only contain
-      English letters, numbers and symbols." — checked before anything else, before Flask is
-      asked for the invite.
+      `billing/accounts/update`, and `subscriptions/transfer/invite` → 422 "Email can only contain
+      English letters, numbers and symbols." — checked before anything else, before accounts-api
+      is asked for the invite.
 - [ ] `billing/payment-methods/remove` on an account's own charged card is refused in the
       account's words; removing the customer DEFAULT when it is also an account's card hands that
       account its own card refusal instead (08-B has no button for the customer default).

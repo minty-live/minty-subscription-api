@@ -763,19 +763,16 @@ def build_payer_subscriptions(
 # their invoice — and the write has no route, no proration preview and no audit entry
 # today. This answers the list the screen renders and stops there.
 #
-# ADMINS ONLY, and that is a business rule rather than a permission check. A cashier
-# cannot be made responsible for a company's bill, so offering one would be offering a
-# choice that must then be refused. It mirrors the Settings user list — same membership
-# table, same approved-only filter — narrowed to the role that can hold a subscription.
+# EVERY APPROVED MEMBER (the owner, 2026-12-12; it was admins only). The bill still sits
+# only with an admin: one below admin is RAISED to admin when they accept
+# (``store.make_admin_member``), so picking a cashier is a real choice, not one that must be
+# refused. It mirrors the Settings user list — same membership table, same approved-only
+# filter.
 
 
-def _admin_candidates(entity_id) -> list[dict]:
-    """Approved members of ``entity_id`` whose role can hold the bill.
-
-    ``role_at_least(..., admin)`` rather than ``== "admin"``: ``super_admin`` outranks
-    admin on the same ladder (``permission_policy.ROLE_RANK``), and dropping someone for
-    being MORE senior than the bar is the kind of filter that reads as a missing user.
-    """
+def _member_candidates(entity_id) -> list[dict]:
+    """Approved members of ``entity_id`` with live accounts, each with ``role`` and
+    ``is_admin`` (``role_at_least(..., admin)``: a super_admin is an admin too)."""
     from minty_db.models import UserEntity
 
     from core.policy import Role, role_at_least
@@ -802,14 +799,17 @@ def _admin_candidates(entity_id) -> list[dict]:
         return []
 
     return [
-        _person(user)
+        {
+            **_person(user),
+            "role": str(role or ""),
+            "is_admin": role_at_least(role, Role.ADMIN.value),
+        }
         for user, role in rows
-        if role_at_least(role, Role.ADMIN.value)
     ]
 
 
 def build_subscriber_options(user_id, entity_id) -> dict | None:
-    """The Change-subscriber screen: one entity, its current payer, and the admins.
+    """The Change-subscriber screen: one entity, its current payer, and its members.
 
     Returns None when ``user_id`` is not the payer for that entity — which the route
     turns into a 404. This is the first payer-portal read with an entity id IN the
@@ -847,7 +847,7 @@ def build_subscriber_options(user_id, entity_id) -> dict | None:
     # entity at all. A list missing the person the banner says is being billed
     # contradicts the banner.
     rest = sorted(
-        (c for c in _admin_candidates(entity.id) if c["id"] != current["id"]),
+        (c for c in _member_candidates(entity.id) if c["id"] != current["id"]),
         key=lambda c: (c["name"] or c["email"] or "").lower(),
     )
 
@@ -876,7 +876,7 @@ def build_subscriber_options(user_id, entity_id) -> dict | None:
             blockers = [
                 reason
                 for reason in transfers.transfer_blockers(
-                    entity.id, from_user_id=payer_id, to_user_id=rest[0]["id"]
+                    entity.id, from_user_id=payer_id, to_user_id=rest[0]["id"], at_offer=True
                 )
                 # Refusals about a PARTICULAR CANDIDATE are dropped: they say nothing
                 # about the entity, and "that person needs to be an admin" above a list of
@@ -943,6 +943,8 @@ def build_subscriber_options(user_id, entity_id) -> dict | None:
             {
                 "id": pending.id,
                 "to_user_id": pending.to_user_id,
+                # Named here: an invitee (invite + transfer) is on no list until they join.
+                "to_name": transfers._recipient_name(pending),
                 "status": pending.status,
                 "since": pending.created_at,
             }
@@ -952,84 +954,112 @@ def build_subscriber_options(user_id, entity_id) -> dict | None:
     }
 
 
-def invite_admin_to_entity(user_id, entity_id, email: str, *, send) -> tuple[bool, str]:
-    """Invite ``email`` into the entity as an ADMIN. Returns ``(ok, message)``.
+def invite_and_transfer(user_id, entity_id, email: str, *, send) -> tuple[bool, str, dict | None]:
+    """"Invite someone new" on Transfer Subscription: ONE step that offers the transfer
+    (the owner, 2026-12-12). Returns ``(ok, message, offer)``.
 
-    This is the "Invite someone new" half of Change subscriber, and it is ONLY the first
-    half. It gets a person into the company; it does not hand them the bill. Handing over
-    the bill needs a transfer that survives the period already paid for — see the note on
-    the Change-subscriber screen — and nothing here moves a payer.
+    * The address is an approved MEMBER of the entity (any role): the offer goes to them, as
+      if picked from the list - no invitation, no "already a member" refusal. One below admin
+      becomes admin when they accept.
+    * Anybody else: an ADMIN invitation is created WITHOUT its own email (accounts-api,
+      ``send_email: false``) and the offer goes with it - one email, the transfer's, whose
+      button is the invitation's link. Accepting the transfer accepts the invitation.
 
-    The role is fixed at ADMIN and not a parameter. The screen exists to widen the list of
-    people who could take the subscription over, and only an admin can: every money route
-    carries ``Permission.MODULE_MANAGE`` on top of being the payer. Inviting a cashier
-    from here would add somebody who can never appear in the list they were invited to
-    join.
+    The gates are the old invite's: the caller is the entity's SUBSCRIBER and holds
+    ``USER_INVITE`` (this may add a member). The offer's own checks run BEFORE the invitation
+    is created, so a refused offer leaves no invitation behind; one refused after it (a race)
+    revokes it.
 
-    Two gates, and they answer different questions:
-
-    * the caller must be the PAYER for this entity — the same test that lets them read the
-      candidate list at all, so the screen and its action agree about who may use it;
-    * and must hold ``USER_INVITE`` on it, because this adds a MEMBER to a company. Being
-      the payer is a billing relationship and does not by itself confer the right to give
-      somebody access.
-
-    THE INVITATION ITSELF IS FLASK'S. Membership, the invite row, its token, expiry and
-    the email are the identity system's until Part 3, so the write is delegated to
-    ``send`` — ``send(body) -> (payload, status)`` — which the route supplies as a forward
-    of the caller's bearer to Flask's ``POST /api/onboarding/invite`` (``core.flask_client``;
-    the session-cookie ``/minty/api/invitation/send`` cannot take a bearer); a test passes a
-    lambda. Flask's answer is read here: a 2xx with ``email_sent`` (top level, as the
-    onboarding endpoint puts it, or under ``invitation`` as the session one does), or an
-    error sentence under ``error`` / ``message`` that is already customer-facing ("already
-    a member", "an invitation is already pending") and passes through.
+    ``send(body) -> (payload, status)`` is the route's forward of the caller's bearer to
+    accounts-api ``POST /api/onboarding/invite`` (``core.flask_client``); a test passes a lambda.
     """
+    from minty_db.models import UserEntity
+
     from billing.services import store as sub_store
+    from billing.services import transfers
     from billing.services.billing_accounts import email_refusal
     from core.policy import Permission, has_permission
 
-    # The API's one email rule (``billing_accounts.EMAIL_RE``: printable ASCII, one "@", a
-    # dot in the domain), checked before Flask is asked - Flask refuses non-ASCII too.
     not_an_address = "That doesn't look like an email address."
     address = (email or "").strip()
     refusal = email_refusal(address, not_an_address) if address else not_an_address
     if refusal:
-        return False, refusal
+        return False, refusal, None
 
     entity = _by_pk(Entity, entity_id) if entity_id else None
     if entity is None:
-        return False, "That entity isn't on your billing account."
+        return False, "That entity isn't on your billing account.", None
 
     payer_id = sub_store.subscriber_for_entity(entity.id)  # the subscriber (2026-11-13)
     if payer_id is None or str(payer_id) != str(user_id):
-        # Same answer as an unknown entity. Telling the two apart would confirm an id to
-        # someone who should not be asking.
-        return False, "That entity isn't on your billing account."
+        # Same answer as an unknown entity: an id is not confirmed to someone who should not ask.
+        return False, "That entity isn't on your billing account.", None
 
     user = _by_pk(User, user_id)
     if not has_permission(user, Permission.USER_INVITE, str(entity.id)):
-        return False, "You don't have permission to invite people to this entity."
+        return False, "You don't have permission to invite people to this entity.", None
 
-    payload, status = send({"entity_id": str(entity.id), "email": address, "role": "admin"})
+    # A member already? Matched the way the invitation would be (accounts-api
+    # ``create_invitation``: email, then username), case ignored.
+    lowered = address.lower()
+    member_ids = set(
+        UserEntity.objects.filter(entity_id=str(entity.id), approved=True).values_list(
+            "user_id", flat=True
+        )
+    )
+    member = next(
+        (
+            person
+            for person in User.objects.filter(id__in=member_ids)
+            if lowered
+            in {(person.email or "").strip().lower(), (person.username or "").strip().lower()}
+        ),
+        None,
+    )
+    if member is not None:
+        return transfers.offer_transfer(user_id, entity.id, member.id)
+
+    # Refused before anything is created: an invitation for an offer that cannot be made
+    # would add a member nobody asked for.
+    refusal = transfers.offer_check(user_id, entity.id, None, check_recipient=False)
+    if refusal:
+        return False, refusal, None
+
+    payload, status = send(
+        {"entity_id": str(entity.id), "email": address, "role": "admin", "send_email": False}
+    )
     payload = payload if isinstance(payload, dict) else {}
     if not 200 <= int(status or 0) < 300:
         return False, (
             payload.get("error") or payload.get("message") or "That invitation couldn't be created."
-        )
+        ), None
+    invitation = payload.get("invitation") or {}
+    invitation_id = invitation.get("id")
+    if not invitation_id:
+        logger.error("portal: the invite for entity %s came back without an id", entity.id)
+        return False, "That invitation couldn't be created.", None
 
-    # The row is the invitation; the email is how it is delivered. A send failure leaves a
-    # valid pending invite that can be resent from the entity's Users page, so it is
-    # reported rather than undone — deleting it would throw away a good record because
-    # SMTP hiccuped.
-    email_sent = payload.get("email_sent")
-    if email_sent is None:
-        email_sent = (payload.get("invitation") or {}).get("email_sent", True)
-    if not email_sent:
-        return True, (
-            f"Invited {address} as an admin, but the email didn't send. "
-            "You can resend it from the entity's Users page."
-        )
-    return True, f"Invited {address} as an admin of {entity.name}."
+    ok, message, offer = transfers.offer_transfer(
+        user_id, entity.id, None,
+        invitation_id=invitation_id,
+        invitation_expires_at=_parse_when(invitation.get("expires_at")),
+    )
+    if not ok:
+        sub_store.close_invitation(invitation_id, "revoked")
+    return ok, message, offer
+
+
+def _parse_when(value):
+    """An ISO timestamp from accounts-api, or None."""
+    from datetime import datetime
+
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(str(value))
+    except ValueError:
+        logger.warning("portal: unreadable invitation expiry %r", value)
+        return None
 
 
 # --- The Invoices tab --------------------------------------------------------

@@ -212,10 +212,29 @@ def test_a_payer_mid_dunning_cannot_hand_the_debt_off(db_session, monkeypatch):
     assert any("still being collected on this account" in r for r in reasons)
 
 
-def test_a_recipient_mid_dunning_cannot_take_one_on(db_session, monkeypatch):
-    transfers, _ = _wire(monkeypatch, db_session, dunning={NEW})
-    reasons = transfers.transfer_blockers(ENTITY, from_user_id=OLD, to_user_id=NEW)
-    assert any("can't take on" in r for r in reasons)
+def test_a_recipient_mid_dunning_cannot_accept_until_it_is_settled(db_session, monkeypatch):
+    """The owner, 2026-12-12: the payer may still OFFER to someone whose own payment is being
+    collected - no refusal on the payer's screen - but the recipient cannot accept until it is
+    settled, and the offer waits, pending, meanwhile."""
+    dunning = {NEW}
+    transfers, calls = _wire(monkeypatch, db_session, dunning=dunning)
+
+    assert transfers.transfer_blockers(
+        ENTITY, from_user_id=OLD, to_user_id=NEW, at_offer=True
+    ) == []
+    ok, _msg, made = transfers.offer_transfer(OLD, ENTITY, NEW)
+    assert ok is True
+
+    ok, msg, _ = transfers.respond_to_transfer(NEW, made["id"], accept=True)
+    assert ok is False and msg.startswith("You have a payment still being collected")
+    from minty_db.models import SubscriptionTransfer
+
+    assert SubscriptionTransfer.objects.get(id=made["id"]).status == "pending"
+    assert calls["charges"] == []
+
+    dunning.clear()  # settled
+    ok, _msg, _ = transfers.respond_to_transfer(NEW, made["id"], accept=True)
+    assert ok is True
 
 
 def test_an_unbilled_cancellation_charge_blocks_it(db_session, monkeypatch):
@@ -323,10 +342,10 @@ def test_a_module_on_trial_no_longer_blocks_it(db_session, monkeypatch):
     assert not any("trial" in r.lower() for r in reasons)
 
 
-def test_a_non_admin_cannot_be_handed_the_bill(db_session, monkeypatch):
+def test_a_non_member_cannot_be_handed_the_bill(db_session, monkeypatch):
     transfers, _ = _wire(monkeypatch, db_session, admin=False)
     reasons = transfers.transfer_blockers(ENTITY, from_user_id=OLD, to_user_id=NEW)
-    assert any("needs to be an admin" in r for r in reasons)
+    assert any("isn't a member of this entity" in r for r in reasons)
 
 
 def test_a_deactivated_account_cannot_be_handed_the_bill(db_session, monkeypatch):
@@ -1376,7 +1395,7 @@ def test_a_handover_being_charged_cannot_be_withdrawn(db_session, monkeypatch):
     assert ok is False and "already being processed" in msg
 
 
-def test_a_nominee_demoted_since_the_offer_invalidates_it(db_session, monkeypatch):
+def test_a_nominee_removed_since_the_offer_invalidates_it(db_session, monkeypatch):
     """Re-checked at ACCEPT, not only when the list was drawn. Otherwise the pointer
     could be aimed at someone who is no longer a member at all."""
     transfers, calls = _wire(monkeypatch, db_session, admin=False)
@@ -1385,7 +1404,7 @@ def test_a_nominee_demoted_since_the_offer_invalidates_it(db_session, monkeypatc
     ok, msg, _ = transfers.respond_to_transfer(NEW, offer.id, accept=True)
     offer.refresh_from_db()
 
-    assert ok is False and "needs to be an admin" in msg
+    assert ok is False and "isn't a member of this entity" in msg
     assert offer.status == "cancelled", "permanently invalid, not merely deferred"
     assert calls["charges"] == []
 
@@ -1893,7 +1912,7 @@ def test_only_the_most_blocking_reason_reaches_the_screen(db_session, monkeypatc
 
     # The read model starts from a real entity row - the one ``_wire`` seeds.
 
-    monkeypatch.setattr(portal, "_admin_candidates",
+    monkeypatch.setattr(portal, "_member_candidates",
                         lambda eid: [{"id": str(NEW), "name": "N", "email": "n@t.com"}])
     payload = portal.build_subscriber_options(OLD, ENTITY)
 
@@ -1913,7 +1932,7 @@ def test_the_screen_is_told_what_the_company_is_paid_through(db_session, monkeyp
     from billing.services import portal
 
     _wire(monkeypatch, db_session, rows=[_Row(phase="active")])
-    monkeypatch.setattr(portal, "_admin_candidates", lambda eid: [])
+    monkeypatch.setattr(portal, "_member_candidates", lambda eid: [])
 
     payload = portal.build_subscriber_options(OLD, ENTITY)
 
@@ -2493,7 +2512,8 @@ def _fatal_refusals(monkeypatch) -> list[str]:
         monkeypatch.setattr(store, "subscriber_for_entity", lambda _e, s=subscriber: s)
         texts += transfers._blockers_caller("e-1", "u-caller")
 
-    # The recipient's side: not an admin; an admin whose account is switched off.
+    # The recipient's side: not a member; a member whose account is switched off; an
+    # invitation withdrawn; an invitation expired.
     class _Rows:
         def __init__(self, role):
             self.role = role
@@ -2516,6 +2536,16 @@ def _fatal_refusals(monkeypatch) -> list[str]:
             transfers, "UserEntity", type("UE", (), {"objects": _Rows(role)})
         )
         texts += transfers._blockers_recipient("e-1", "u-recipient")
+
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(transfers, "UserEntity", type("UE", (), {"objects": _Rows(None)}))
+    for invitation in (
+        SimpleNamespace(status="revoked", expires_at=None),
+        SimpleNamespace(status="pending", expires_at=datetime(2000, 1, 1, tzinfo=UTC)),
+    ):
+        monkeypatch.setattr(store, "_by_pk", lambda *_a, i=invitation: i)
+        texts += transfers._blockers_recipient("e-1", None, "inv-1")
     return texts
 
 
@@ -2524,7 +2554,7 @@ def test_every_fatal_refusal_starts_with_its_prefix(monkeypatch):
 
     texts = _fatal_refusals(monkeypatch)
 
-    assert len(texts) == 5
+    assert len(texts) == 7
     for text in texts:
         assert transfers._is_fatal([text]), f"no _FATAL_PREFIXES entry starts {text!r}"
     for prefix in transfers._FATAL_PREFIXES:

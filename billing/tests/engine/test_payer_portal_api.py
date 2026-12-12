@@ -997,7 +997,7 @@ def subscriber_options(app, monkeypatch):
         monkeypatch.setattr(sub_store, "payer_for_entity", lambda _e: payer_id)
         if members is not None:
             monkeypatch.setattr(
-                portal, "_admin_candidates", lambda _e: [portal._person(m) for m in members]
+                portal, "_member_candidates", lambda _e: [portal._person(m) for m in members]
             )
         return portal
 
@@ -1071,11 +1071,10 @@ def test_the_current_payer_is_listed_even_when_they_are_no_longer_an_admin(
     assert result["candidates"][0]["is_current"] is True
 
 
-def test_only_admins_are_offered(app, monkeypatch):
-    """The business rule the screen states: a cashier cannot be made responsible for a
-    company's bill, so offering one would be offering a choice that must be refused.
-    ``super_admin`` outranks admin and is kept — dropping someone for being MORE senior
-    than the bar reads as a missing user."""
+def test_every_member_is_offered_with_their_role(app, monkeypatch):
+    """The owner, 2026-12-12: the payer may pick ANY approved member; one below admin is
+    raised to admin when they accept the transfer, so the list says who is not an admin yet.
+    ``super_admin`` counts as an admin."""
     from billing.services import portal
 
     rows = [
@@ -1100,10 +1099,15 @@ def test_only_admins_are_offered(app, monkeypatch):
     monkeypatch.setattr(portal, "User", fake_model([member for member, _role in rows]))
 
     with app.app_context():
-        assert [c["email"] for c in portal._admin_candidates("e1")] == [
-            "harry.kim@x.com",
-            "daniel.park@x.com",
-        ]
+        offered = portal._member_candidates("e1")
+    # Every member (the owner, 2026-12-12): one below admin is raised to admin on accept.
+    assert [(c["email"], c["role"], c["is_admin"]) for c in offered] == [
+        ("harry.kim@x.com", "admin", True),
+        ("rebecca.park@x.com", "cashier", False),
+        ("jiwon.kim@x.com", "accountant", False),
+        ("daniel.park@x.com", "super_admin", True),
+        ("sam.lee@x.com", "shop_manager", False),
+    ]
 
 
 def test_losing_the_member_query_costs_the_list_and_not_the_page(app, monkeypatch):
@@ -1119,7 +1123,7 @@ def test_losing_the_member_query_costs_the_list_and_not_the_page(app, monkeypatc
     monkeypatch.setattr(models_db, "UserEntity", _Boom())
 
     with app.app_context():
-        assert portal._admin_candidates("e1") == []
+        assert portal._member_candidates("e1") == []
 
 
 def test_sorting_by_next_billing_mixes_dated_and_undated_rows(app):

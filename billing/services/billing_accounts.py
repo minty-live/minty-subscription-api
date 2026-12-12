@@ -67,7 +67,7 @@ TOO_LONG = "Keep that under 255 characters."
 def email_refusal(email: str, invalid: str) -> str | None:
     """Why ``email`` (already trimmed, non-empty) is refused, or None. Non-ASCII first, in
     its own words; anything else ``EMAIL_RE`` rejects gets the caller's ``invalid``. Shared
-    with ``portal.invite_admin_to_entity`` so the two email inputs here cannot drift."""
+    with ``portal.invite_and_transfer`` so the two email inputs here cannot drift."""
     if not email.isascii():
         return EMAIL_NOT_ENGLISH
     if not EMAIL_RE.fullmatch(email):

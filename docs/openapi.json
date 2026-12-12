@@ -636,27 +636,6 @@
         ]
       }
     },
-    "/api/me/subscriptions/invite-admin": {
-      "post": {
-        "description": "Body: ``{\"entity\": id, \"email\": ...}``. The ONLY write the payer portal performs against\nMinty's own tables, and it is deliberately the smallest one on this screen: it adds a\nMEMBER, it does not move a payer. The gates (payer of the company, USER_INVITE) are the\nservice's; the invitation itself is Flask's, reached through ``core.flask_client``.",
-        "operationId": "billing_api_me_my_invite_admin",
-        "parameters": [],
-        "responses": {
-          "200": {
-            "description": "OK"
-          }
-        },
-        "security": [
-          {
-            "SelfBearerAuth": []
-          }
-        ],
-        "summary": "Invite someone into a company as an admin",
-        "tags": [
-          "Payer portal"
-        ]
-      }
-    },
     "/api/me/subscriptions/subscriber-options": {
       "get": {
         "description": "``entity`` is REQUIRED, and it is the first id the payer portal accepts that is not a\nfilter over an already-payer-scoped set. So it is checked rather than trusted: the read\nmodel answers None unless the caller is the payer for that entity, and this returns 404\nfor it.",
@@ -715,6 +694,27 @@
           }
         ],
         "summary": "Withdraw a handover you offered",
+        "tags": [
+          "Payer portal"
+        ]
+      }
+    },
+    "/api/me/subscriptions/transfer/invite": {
+      "post": {
+        "description": "Body: ``{entity, email}``. \"Invite someone new\" on Transfer Subscription (the owner,\n2026-12-12): ONE step. A member of the company (any role) is offered the transfer as if\npicked; anybody else gets an admin invitation with the offer, and one email - the\ntransfer's. The gates (subscriber of the company, USER_INVITE) are the service's; the\ninvitation row is accounts-api's, reached through ``core.flask_client``.",
+        "operationId": "billing_api_me_my_transfer_invite",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "security": [
+          {
+            "SelfBearerAuth": []
+          }
+        ],
+        "summary": "Offer a company's subscription to an address: a member, or someone invited with it",
         "tags": [
           "Payer portal"
         ]

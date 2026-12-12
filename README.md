@@ -59,7 +59,7 @@ deliberate command, dry unless `--apply`.
 
 | Router | Mounted at | Auth | What |
 |---|---|---|---|
-| `me` | `/api/me` | `SelfBearerAuth` (person; token may be unscoped) | the payer portal — subscriptions, subscriber options, invite-admin (forwarded to Flask), transfers, invoices, cards |
+| `me` | `/api/me` | `SelfBearerAuth` (person; token may be unscoped) | the payer portal — subscriptions, subscriber options, transfer/invite (its invitation forwarded to accounts-api), transfers, invoices, cards |
 | `modules` | `/api/entities/{id}/modules[/{action}]` | `EntityBearerAuth` (a company is required) + `MODULE_VIEW` / `MODULE_MANAGE` + payer rule | the module settings page model and its 19 actions |
 | `notice` | `/api/entities/{id}/subscription-notice` | `NoticeBearerAuth` (`EntityBearerAuth` plus Flask's fallback for a token that names no company) | the notice the payment module's landing page (minty-payment-request-web, directly) and Petty Cash's dashboard (Flask, server-side, 2026-10-06) show: `past_due` only (no trial notices since 2026-10-01, no cancelled-module notice since 2026-12-11); `settings_path` is Flask's `/handoff/minty-web` hand-over to the module page |
 | `onboarding` | `/api/onboarding/*` | `BearerAuth` (the wizard names its company in the body) | the wizard's 8 card/billing routes + `POST /trials/start` (called by minty-onboarding-api's `POST /finalize` on every finalize since 2026-10-06, the wizard's bearer forwarded; must not fail silently — a failure fails finalize, the wizard offers Try again, both halves idempotent) |

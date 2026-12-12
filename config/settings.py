@@ -97,7 +97,7 @@ SUBSCRIPTION_SCHEDULER_FULL_HOUR = int(os.environ.get("SUBSCRIPTION_SCHEDULER_FU
 
 # ---------------------------------------------------------------------------
 # Cross-service: the Flask app. Identity and the company are Flask's until Part 3, so
-# the portal's invite-admin forwards there (core/flask_client.py - the only module that
+# the portal's transfer/invite forwards there (core/flask_client.py - the only module that
 # calls Flask), and the links this service puts in emails point at minty-web via Flask's
 # login-gated re-handoff (``{ACCOUNTS_API_PUBLIC_URL}/handoff/minty-web?next=...``).
 # ---------------------------------------------------------------------------

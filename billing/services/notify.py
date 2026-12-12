@@ -436,6 +436,17 @@ def handoff_url(next_path: str, *, entity_id=None) -> str:
     return root + handoff_path(next_path, entity_id=entity_id)
 
 
+def invitation_url(token: str) -> str:
+    """``{ACCOUNTS_API_PUBLIC_URL}/invitation/accept/<token>`` - the invitation's own link
+    (accounts-api ``invitation_accept_page``): sign-in for the invited address only. Used by
+    a handover offered with an invitation (invite + transfer), whose ONE email is the
+    transfer's. Empty when there is no public origin, like every other link here."""
+    root = base_url()
+    if not root or not token:
+        return ""
+    return f"{root}/invitation/accept/{token}"
+
+
 def portal_url(next_path: str = "/subscription/subscriptions") -> str:
     """The payer portal in minty-web (``/subscription/subscriptions``, or ``/incoming`` for
     the recipient of a handover), through the same re-handoff. Replaces the JWT-minting
@@ -709,6 +720,15 @@ def _subscriber_transfer_requested(ctx: dict) -> dict:
         "If accepted, you will become responsible for managing the subscription and "
         "future billing of this entity.",
     ]
+    # Accepting also makes them an ADMIN of the entity - or brings them into it, when the
+    # offer went with an invitation (the owner, 2026-12-12: one email, not two).
+    if ctx.get("to_email"):
+        body.append(
+            "You haven't joined this entity on Minty yet. Sign in with this email address "
+            "to review the request; accepting it adds you to the entity as an admin."
+        )
+    elif ctx.get("joins_as_admin"):
+        body.append("Accepting it also makes you an admin of this entity.")
     return {
         "subject": "Subscription transfer request received",
         "heading": "Subscription transfer request received",
@@ -1032,6 +1052,10 @@ def address_for(user_id, event: str, context: dict | None) -> tuple[str | None, 
                 if group is None or str(group.payer_user_id) != str(user_id):
                     return address, first_name
                 return store.account_email(group) or address, first_name
+            # A handover offered by invitation to someone with no account yet: the
+            # invited address (``transfers._notify``), the log row stays the payer's.
+            if event == SUBSCRIBER_TRANSFER_REQUESTED and context.get("to_email"):
+                return context["to_email"], ""
             if event == TRIAL_ENDING and context.get("entity_id"):
                 return store.business_email(context["entity_id"]) or address, first_name
     except Exception:

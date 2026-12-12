@@ -474,12 +474,13 @@ def test_a_raw_datetime_renders_as_flask_did(client, user, monkeypatch):
     assert response.json()["transfers"][0]["expires_at"] == "Thu, 06 Aug 2026 12:00:00 GMT"
 
 
-# --- The invitation: the one write this service forwards to Flask --------------------
+# --- Invite + transfer: the invitation is forwarded to accounts-api -----------------------
 #
-# No Flask test to port: Flask's view called ``send_invite`` in-process. Here the write is
-# ``core.flask_client.forward`` with the caller's own bearer, so what is pinned is the
-# forwarding itself - the token travels unchanged, Flask's refusal travels back as a
-# sentence, and Flask being down is the route's own 500 and never a stack trace.
+# The owner, 2026-12-12: "Invite someone new" offers the transfer too (one email). The
+# invitation write is ``core.flask_client.forward`` with the caller's own bearer, so what is
+# pinned here is the forwarding - the token travels unchanged, ``send_email`` is off, a
+# refusal travels back as a sentence, accounts-api being down is the route's own 500. The
+# offer itself is ``billing/tests/engine/test_transfer_invite.py``'s.
 
 
 class _FlaskAnswer:
@@ -494,8 +495,17 @@ class _FlaskAnswer:
 @pytest.fixture
 def invite_setup(user, entity, monkeypatch):
     """The caller pays for ``entity`` (the store says so) and is its admin (the fixture row),
-    so both of the service's own gates pass and the call reaches the forward."""
+    so both of the service's own gates pass and the call reaches the forward. The offer's own
+    checks and the offer are stubbed: what is pinned here is the forward."""
     from billing.services import store as sub_store
+    from billing.services import transfers
+
+    monkeypatch.setattr(transfers, "offer_check", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        transfers, "offer_transfer",
+        lambda *_a, **kw: (True, "The handover request has been sent.",
+                           {"id": "t-1", "invitation_id": kw.get("invitation_id")}),
+    )
 
     monkeypatch.setattr(sub_store, "payer_for_entity", lambda eid: str(user.id) if str(eid) == str(entity.id) else None)
 
@@ -517,34 +527,38 @@ def invite_setup(user, entity, monkeypatch):
 
 
 def test_inviting_needs_an_entity(client, user):
-    response = _post(client, user, f"{PORTAL}/invite-admin", {"email": "new.admin@example.com"})
+    response = _post(client, user, f"{PORTAL}/transfer/invite", {"email": "new.admin@example.com"})
     assert response.status_code == 400
     assert response.json() == {"error": "entity is required"}
 
 
-def test_inviting_forwards_the_callers_own_bearer_to_flask(client, user, entity, invite_setup):
-    calls = invite_setup(_FlaskAnswer(200, {"status": "success", "email_sent": True}))
+def test_inviting_forwards_the_callers_own_bearer_without_its_own_email(
+    client, user, entity, invite_setup
+):
+    calls = invite_setup(_FlaskAnswer(201, {"status": "success", "invitation": {"id": "inv-1"}}))
     headers = bearer(user)
 
     response = post_json(
-        client, f"{PORTAL}/invite-admin",
+        client, f"{PORTAL}/transfer/invite",
         {"entity": str(entity.id), "email": "new.admin@example.com"}, **headers,
     )
 
     assert response.status_code == 200, response.content
     assert response.json()["ok"] is True
+    assert response.json()["transfer"] == {"id": "t-1", "invitation_id": "inv-1"}
     (method, url, kwargs), = calls
     assert method == "POST"
     assert url == "http://flask.invalid/api/onboarding/invite"
     # The proxy carries no privilege of its own: Flask sees exactly the caller's token.
     assert kwargs["headers"]["Authorization"] == headers["HTTP_AUTHORIZATION"]
-    assert kwargs["json"] == {"entity_id": str(entity.id), "email": "new.admin@example.com", "role": "admin"}
+    assert kwargs["json"] == {"entity_id": str(entity.id), "email": "new.admin@example.com",
+                              "role": "admin", "send_email": False}
 
 
 def test_flasks_refusal_comes_back_as_a_422_in_its_own_words(client, user, entity, invite_setup):
     invite_setup(_FlaskAnswer(409, {"error": "An invitation is already pending for that address."}))
 
-    response = _post(client, user, f"{PORTAL}/invite-admin",
+    response = _post(client, user, f"{PORTAL}/transfer/invite",
                      {"entity": str(entity.id), "email": "new.admin@example.com"})
 
     assert response.status_code == 422
@@ -557,17 +571,17 @@ def test_an_unreachable_flask_is_the_routes_500_not_a_stack_trace(client, user, 
 
     invite_setup(requests.ConnectionError("connection refused"))
 
-    response = _post(client, user, f"{PORTAL}/invite-admin",
+    response = _post(client, user, f"{PORTAL}/transfer/invite",
                      {"entity": str(entity.id), "email": "new.admin@example.com"})
 
     assert response.status_code == 500
-    assert response.json() == {"error": "Could not send that invitation."}
+    assert response.json() == {"error": "Something got stuck on my end!"}
 
 
 def test_a_company_the_caller_does_not_pay_for_is_refused_before_flask_is_asked(client, user, entity, invite_setup):
     calls = invite_setup(_FlaskAnswer(200, {"status": "success", "email_sent": True}))
 
-    response = _post(client, user, f"{PORTAL}/invite-admin",
+    response = _post(client, user, f"{PORTAL}/transfer/invite",
                      {"entity": "00000000-0000-0000-0000-000000000000", "email": "new.admin@example.com"})
 
     assert response.status_code == 422
@@ -585,7 +599,7 @@ def test_an_address_outside_the_rule_is_refused_before_flask_is_asked(
 ):
     calls = invite_setup(_FlaskAnswer(200, {"status": "success", "email_sent": True}))
 
-    response = _post(client, user, f"{PORTAL}/invite-admin", {"entity": str(entity.id), "email": email})
+    response = _post(client, user, f"{PORTAL}/transfer/invite", {"entity": str(entity.id), "email": email})
 
     assert response.status_code == 422
     assert response.json() == {"error": words}

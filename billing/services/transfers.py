@@ -49,7 +49,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 from django.db import IntegrityError, transaction
-from minty_db.models import SubscriptionTransfer, User, UserEntity
+from minty_db.models import Invitation, SubscriptionTransfer, User, UserEntity
 
 from billing.services import access, clock, store
 from billing.services._log import logger
@@ -127,7 +127,14 @@ def _aware(value: datetime | None) -> datetime | None:
 
 
 def transfer_blockers(
-    entity_id, *, from_user_id, to_user_id, refuse_cancelling: bool = True
+    entity_id,
+    *,
+    from_user_id,
+    to_user_id,
+    refuse_cancelling: bool = True,
+    invitation_id=None,
+    at_offer: bool = False,
+    check_recipient: bool = True,
 ) -> list[str]:
     """Every reason this handover must be refused, as complete sentences.
 
@@ -150,6 +157,14 @@ def transfer_blockers(
     ``refuse_cancelling=False`` drops the cancellation check, for an accept re-entered on an
     offer already charging or charged: that accept winds down the modules the recipient
     declined itself (``_decline_modules``), so a retry must not refuse itself for them.
+
+    ``at_offer=True`` (the offer, and the offering screen) leaves out the RECIPIENT's own
+    payment trouble (the owner, 2026-12-12): the payer may still ask; the offer waits,
+    ``pending``, and only the accept is refused until the recipient's payment is settled.
+
+    ``invitation_id``: the offer went with an admin invitation (invite + transfer), so the
+    recipient may not be a member yet - or have no account (``to_user_id`` None).
+    ``check_recipient=False``: the invitation is not made yet (``offer_check`` before it is).
     """
     # Built in FOUR groups, appended in the order the docstring above commits to. The
     # sequence is the contract: callers answer with ``reasons[0]`` and the portal shows
@@ -163,9 +178,13 @@ def transfer_blockers(
     # subscription (owner, 2026-11-13: the subscriber can always hand it over), so the money
     # and something-to-hand-over checks have nothing to ask. The recipient's still must pass.
     if store.payer_for_entity(entity_id) is None:
-        return reasons + _blockers_recipient(entity_id, to_user_id)
+        if not check_recipient:
+            return reasons
+        return reasons + _blockers_recipient(entity_id, to_user_id, invitation_id)
 
-    reasons += _blockers_money_settled(rows, from_user_id, to_user_id)
+    reasons += _blockers_money_settled(
+        rows, from_user_id, None if at_offer else to_user_id
+    )
 
     if refuse_cancelling:
         reasons += _blockers_cancelling(rows)
@@ -189,7 +208,8 @@ def transfer_blockers(
 
     reasons += _blockers_anything_to_hand_over(entity_id)
 
-    reasons += _blockers_recipient(entity_id, to_user_id)
+    if check_recipient:
+        reasons += _blockers_recipient(entity_id, to_user_id, invitation_id)
 
     return reasons
 
@@ -201,8 +221,9 @@ _FATAL_PREFIXES = (
     "Only the person currently being billed",
     "Only the entity's subscriber",
     "This entity's subscriber hasn't been set",
-    "That person needs to be an admin",
+    "That person isn't a member of this entity",
     "That account isn't active",
+    "That invitation",
 )
 
 
@@ -265,7 +286,7 @@ def unseen_outcomes(from_user_id, *, limit: int = 5) -> list[dict]:
             "status": offer.status,
             # The other party, named - the modal's title is "<Name> declined the transfer",
             # and an outcome that cannot name anybody is a worse sentence than none.
-            "who": _display_name(store._by_pk(User, offer.to_user_id)),
+            "who": _recipient_name(offer),
             "responded_at": offer.responded_at,
         })
     return out
@@ -299,10 +320,49 @@ def incoming_transfers(user_id) -> list[SubscriptionTransfer]:
     """
     if not user_id:
         return []
+    claim_invited_offers(user_id)
     return list(
         SubscriptionTransfer.objects.filter(to_user_id=str(user_id), status__in=OPEN_STATUSES)
         .order_by("-created_at")
     )
+
+
+def _owned_addresses(user) -> set[str]:
+    """Every address ``user`` signs in with - the set accounts-api's ``accept_invitation``
+    matches an invitation against (email, Xero email, username)."""
+    return {
+        (getattr(user, field, None) or "").strip().lower()
+        for field in ("email", "xero_email", "username")
+    } - {""}
+
+
+def claim_invited_offers(user_id) -> int:
+    """Name ``user_id`` on the pending offers that went to them by INVITATION (invite +
+    transfer, the owner 2026-12-12) - an offer whose ``to_user_id`` is still empty and whose
+    invitation names one of their addresses. From then on the offer is theirs like any
+    other: quoted, accepted or declined by them.
+
+    The address match is the invitation's own rule (accounts-api ``accept_invitation``): the
+    person proved the address by signing in with it. Returns how many were claimed.
+    """
+    user = store._by_pk(User, user_id)
+    owned = _owned_addresses(user) if user is not None else set()
+    if not owned:
+        return 0
+    claimed = 0
+    for offer in SubscriptionTransfer.objects.filter(
+        to_user_id__isnull=True, invitation_id__isnull=False, status=STATUS_PENDING
+    ):
+        invitation = store._by_pk(Invitation, offer.invitation_id)
+        if invitation is None or (invitation.email or "").strip().lower() not in owned:
+            continue
+        if str(offer.from_user_id) == str(user_id):
+            continue
+        claimed += SubscriptionTransfer.objects.filter(
+            id=offer.id, to_user_id__isnull=True
+        ).update(to_user_id=str(user_id))
+        logger.info("transfer: user {} claimed invited handover {}", user_id, offer.id)
+    return claimed
 
 
 def incoming_transfers_payload(user_id) -> list[dict]:
@@ -353,10 +413,36 @@ def incoming_transfers_payload(user_id) -> list[dict]:
                     offer.entity_id,
                     from_user_id=offer.from_user_id,
                     to_user_id=offer.to_user_id,
+                    invitation_id=offer.invitation_id,
                 )[:1],
+                # Accepting makes them an admin of the entity as well (the owner,
+                # 2026-12-12) - said on the screen, because it is a change of access.
+                "joins_as_admin": not _is_admin_member(offer.entity_id, offer.to_user_id),
             }
         )
     return out
+
+
+def _is_admin_member(entity_id, user_id) -> bool:
+    from core.policy import Role, role_at_least
+
+    role = (
+        UserEntity.objects.filter(entity_id=str(entity_id), user_id=str(user_id), approved=True)
+        .values_list("role", flat=True)
+        .first()
+        if user_id
+        else None
+    )
+    return role is not None and role_at_least(role, Role.ADMIN.value)
+
+
+def _recipient_name(offer) -> str:
+    """Who the offer went to: the person, or - before an invitee has an account - the
+    address the invitation went to."""
+    if offer.to_user_id:
+        return _display_name(store._by_pk(User, offer.to_user_id))
+    invitation = store._by_pk(Invitation, offer.invitation_id) if offer.invitation_id else None
+    return (getattr(invitation, "email", None) or "").strip() or "an admin"
 
 
 def _display_name(person) -> str:
@@ -513,29 +599,59 @@ def _trial_rows(entity_id) -> list:
 # --- offer / cancel / decline -------------------------------------------------------
 
 
-def offer_transfer(user_id, entity_id, to_user_id) -> tuple[bool, str, dict | None]:
-    """Open an offer to hand ``entity_id`` to ``to_user_id``. Returns ``(ok, message, offer)``."""
-    if str(user_id) == str(to_user_id):
-        return False, "You're already the one being billed for this entity.", None
-
+def offer_check(
+    user_id, entity_id, to_user_id, *, invitation_id=None, check_recipient: bool = True
+) -> str | None:
+    """Why an offer would be refused right now, or None. The offer's own checks, asked on
+    their own so invite + transfer can stop BEFORE an invitation is created for an offer that
+    could not be made (``check_recipient=False``: there is no invitation to check yet)."""
+    if to_user_id is not None and str(user_id) == str(to_user_id):
+        return "You're already the one being billed for this entity."
     reasons = transfer_blockers(
-        entity_id, from_user_id=user_id, to_user_id=to_user_id
+        entity_id,
+        from_user_id=user_id,
+        to_user_id=to_user_id,
+        invitation_id=invitation_id,
+        at_offer=True,
+        check_recipient=check_recipient,
     )
     if reasons:
-        return False, reasons[0], None
-
+        return reasons[0]
     if pending_transfer_for_entity(entity_id) is not None:
-        return False, "There's already a handover waiting on this entity.", None
+        return "There's already a handover waiting on this entity."
+    return None
+
+
+def offer_transfer(
+    user_id, entity_id, to_user_id, *, invitation_id=None, invitation_expires_at=None
+) -> tuple[bool, str, dict | None]:
+    """Open an offer to hand ``entity_id`` to ``to_user_id``. Returns ``(ok, message, offer)``.
+
+    ``to_user_id`` is any approved MEMBER (the owner, 2026-12-12: one below admin is raised
+    to admin when they accept). With ``invitation_id`` it may be None: the offer went with an
+    admin invitation to someone not in the team yet, and names them once they sign in
+    (``claim_invited_offers``). It lasts no longer than that invitation.
+    """
+    refusal = offer_check(user_id, entity_id, to_user_id, invitation_id=invitation_id)
+    if refusal:
+        return False, refusal, None
 
     now = clock.now()
-    quote = quote_transfer(entity_id, to_user_id=to_user_id)
+    # Priced against the recipient's own billing cycle - unknown until an invitee has an
+    # account; their review screen prices it then.
+    quote = quote_transfer(entity_id, to_user_id=to_user_id) if to_user_id else None
+    expires_at = now + timedelta(days=TRANSFER_TTL_DAYS)
+    invite_ends = _aware(invitation_expires_at)
+    if invite_ends is not None and invite_ends < expires_at:
+        expires_at = invite_ends
     offer = SubscriptionTransfer(
         id=_uuid(),
         entity_id=str(entity_id),
         from_user_id=str(user_id),
-        to_user_id=str(to_user_id),
+        to_user_id=str(to_user_id) if to_user_id else None,
+        invitation_id=str(invitation_id) if invitation_id else None,
         status=STATUS_PENDING,
-        expires_at=now + timedelta(days=TRANSFER_TTL_DAYS),
+        expires_at=expires_at,
         quoted_amount=(quote or {}).get("amount"),
         quoted_currency=(quote or {}).get("currency"),
     )
@@ -566,17 +682,21 @@ def cancel_transfer(user_id, transfer_id) -> tuple[bool, str]:
         # Mid-charge. Cancelling now would strand money already being collected.
         return False, "That handover is already being processed."
 
-    offer.status = STATUS_CANCELLED
-    offer.responded_at = clock.now()
-    offer.save(update_fields=["status", "responded_at"])
+    with transaction.atomic():
+        offer.status = STATUS_CANCELLED
+        offer.responded_at = clock.now()
+        offer.save(update_fields=["status", "responded_at"])
+        store.close_invitation(offer.invitation_id, "revoked")
     _record(offer, AUDIT_TRANSFER_CANCELLED, actor=user_id, outcome=OUTCOME_ABORTED)
     return True, "The handover request has been withdrawn."
 
 
 def _decline(offer, user_id) -> tuple[bool, str, dict | None]:
-    offer.status = STATUS_DECLINED
-    offer.responded_at = clock.now()
-    offer.save(update_fields=["status", "responded_at"])
+    with transaction.atomic():
+        offer.status = STATUS_DECLINED
+        offer.responded_at = clock.now()
+        offer.save(update_fields=["status", "responded_at"])
+        store.close_invitation(offer.invitation_id, "revoked")
     _record(offer, AUDIT_TRANSFER_DECLINED, actor=user_id, outcome=OUTCOME_ABORTED)
     # After the commit, like every other send here. Until this existed a decline was
     # silent to the payer who asked: the status flipped and the audit row was written, so
@@ -617,6 +737,8 @@ def respond_to_transfer(
     offer = store._by_pk(SubscriptionTransfer, transfer_id)
     if offer is None or offer.status not in OPEN_STATUSES:
         return False, "That handover isn't open any more.", None
+    if offer.to_user_id is None and claim_invited_offers(user_id):
+        offer.refresh_from_db()
     if str(offer.to_user_id) != str(user_id):
         return False, "That handover was sent to someone else.", None
 
@@ -625,8 +747,10 @@ def respond_to_transfer(
     # Checked HERE, not only by a sweep. Otherwise "expires in 7 days" quietly means
     # "expires whenever something next looks at it".
     if expires_at is not None and expires_at <= now and offer.status == STATUS_PENDING:
-        offer.status = STATUS_EXPIRED
-        offer.save(update_fields=["status"])
+        with transaction.atomic():
+            offer.status = STATUS_EXPIRED
+            offer.save(update_fields=["status"])
+            store.close_invitation(offer.invitation_id, "expired")
         return False, "That handover request has expired.", None
 
     if not accept:
@@ -637,12 +761,15 @@ def respond_to_transfer(
         from_user_id=offer.from_user_id,
         to_user_id=offer.to_user_id,
         refuse_cancelling=offer.status == STATUS_PENDING,
+        invitation_id=offer.invitation_id,
     )
     if reasons:
         if _is_fatal(reasons):
-            offer.status = STATUS_CANCELLED
-            offer.responded_at = now
-            offer.save(update_fields=["status", "responded_at"])
+            with transaction.atomic():
+                offer.status = STATUS_CANCELLED
+                offer.responded_at = now
+                offer.save(update_fields=["status", "responded_at"])
+                store.close_invitation(offer.invitation_id, "revoked")
             _record(offer, AUDIT_TRANSFER_CANCELLED, actor=user_id,
                     outcome=OUTCOME_ABORTED, note=reasons[0][:500])
         return False, reasons[0], None
@@ -970,6 +1097,11 @@ def _complete(offer, *, actor_user_id, now) -> tuple[bool, str, dict | None]:
         # module that continues - paid and live, or a trial confirmed to continue. A trial
         # nobody confirmed stays unconfirmed; a cancelled module stays cancelled.
         _consent_for_new_payer(entity_id, to_user_id)
+        # They hold it as an ADMIN of the entity (the owner, 2026-12-12): a member below admin
+        # is raised, an invitee joins - their invitation accepted with the transfer.
+        store.make_admin_member(
+            entity_id, to_user_id, invitation_id=offer.invitation_id, now=now
+        )
         # The outgoing payer's CARD stops paying for it, for the same reason their consent
         # stops authorising it. Deleted rather than left, because the nomination is what
         # the charge paths resolve: leaving it would let a company that has changed hands
@@ -1046,6 +1178,9 @@ def _complete_unconfirmed(offer, *, actor_user_id, now) -> tuple[bool, str, dict
                 "or it was activated meanwhile", entity_id, from_user_id, to_user_id,
             )
             return False, "That handover can't go ahead any more. Please try again.", None
+        store.make_admin_member(
+            entity_id, to_user_id, invitation_id=offer.invitation_id, now=now
+        )
         offer.status = STATUS_ACCEPTED
         offer.responded_at = now
         offer.save(update_fields=["status", "responded_at"])
@@ -1553,8 +1688,10 @@ def _expire_lapsed(now, *, limit=None) -> list:
         if deadline is None or deadline > now:
             continue
         try:
-            offer.status = STATUS_EXPIRED
-            offer.save(update_fields=["status"])
+            with transaction.atomic():
+                offer.status = STATUS_EXPIRED
+                offer.save(update_fields=["status"])
+                store.close_invitation(offer.invitation_id, "expired")
             # After the write, so a send can never describe an expiry that rolled back.
             _notify(offer, "expired")
             expired.append(offer.id)
@@ -1606,14 +1743,29 @@ def _notify(offer, kind: str) -> None:
         entity = store._by_pk(Entity, offer.entity_id)
         names = {}
         for key, uid in (("from_name", offer.from_user_id), ("to_name", offer.to_user_id)):
-            person = store._by_pk(User, uid)
+            person = store._by_pk(User, uid) if uid else None
             names[key] = (
                 " ".join(
                     filter(None, [getattr(person, "first_name", ""), getattr(person, "last_name", "")])
                 ).strip()
                 or getattr(person, "username", None)
-                or "an admin"
+                or (_recipient_name(offer) if key == "to_name" else "an admin")
             )
+        link = notifier.portal_url(path)
+        extra = {}
+        if kind == "requested":
+            invitation = (
+                store._by_pk(Invitation, offer.invitation_id) if offer.invitation_id else None
+            )
+            if offer.to_user_id is None and invitation is not None:
+                # Nobody to address yet: the ONE email goes to the invited address (logged
+                # under the payer who asked - the log names a user), and its button is the
+                # invitation's own link, so signing in proves that address (the owner,
+                # 2026-12-12: no separate invitation email).
+                recipient = offer.from_user_id
+                extra["to_email"] = invitation.email
+                link = notifier.invitation_url(invitation.token)
+            extra["joins_as_admin"] = not _is_admin_member(offer.entity_id, offer.to_user_id)
 
         notifier.notify(
             recipient,
@@ -1630,8 +1782,9 @@ def _notify(offer, kind: str) -> None:
                 "currency": offer.quoted_currency,
                 "billed_through": offer.accepted_billed_through,
                 "expires_at": offer.expires_at,
-                "portal_url": notifier.portal_url(path),
+                "portal_url": link,
                 **names,
+                **extra,
             },
         )
     except Exception:
@@ -1667,6 +1820,9 @@ def _as_dict(offer) -> dict:
         "entity_id": offer.entity_id,
         "from_user_id": offer.from_user_id,
         "to_user_id": offer.to_user_id,
+        # Who it went to, for an offer whose recipient has no account yet (invite + transfer).
+        "to_name": _recipient_name(offer),
+        "invitation_id": offer.invitation_id,
         "status": offer.status,
         "expires_at": offer.expires_at,
         "amount": offer.quoted_amount,
@@ -1676,7 +1832,7 @@ def _as_dict(offer) -> dict:
     }
 
 
-def _blockers_recipient(entity_id, to_user_id) -> list[str]:
+def _blockers_recipient(entity_id, to_user_id, invitation_id=None) -> list[str]:
     """Whether the person being handed the bill can actually take it on.
 
     A SAVED CARD IS NOT ASKED FOR HERE, deliberately. It used to be block 6, and it was
@@ -1695,23 +1851,35 @@ def _blockers_recipient(entity_id, to_user_id) -> list[str]:
     it happens: ``_accept`` refuses with no customer and refuses with no default card to
     nominate. The accept screen collects one before it gets there.
     """
-    from core.policy import Role, role_at_least
-
     reasons: list[str] = []
-    # 5. The bill can only sit with someone who could act on it — and who can sign in.
-    #    ``_admin_candidates`` checks the membership flags but not the account one, so a
-    #    deactivated admin still appears on the list this validates against.
+    # 5. The bill can only sit with a MEMBER - any role (the owner, 2026-12-12: one below
+    #    admin is raised to admin when they accept) - or with someone invited with the offer
+    #    whose invitation is still open. And with someone who can sign in.
     membership = (
         UserEntity.objects.filter(
             entity_id=str(entity_id), user_id=str(to_user_id), approved=True
         )
         .values_list("role", flat=True)
         .first()
+        if to_user_id
+        else None
     )
+    if membership is None:
+        invitation = store._by_pk(Invitation, invitation_id) if invitation_id else None
+        if invitation is None:
+            reasons.append("That person isn't a member of this entity any more.")
+            return reasons
+        if str(invitation.status) != "pending":
+            reasons.append("That invitation was withdrawn, so the handover can't go ahead.")
+            return reasons
+        ends = _aware(invitation.expires_at)
+        if ends is not None and ends <= clock.now():
+            reasons.append("That invitation has expired, so the handover can't go ahead.")
+            return reasons
+        if to_user_id is None:
+            return reasons  # nobody to check yet: they sign in, then answer
     account = store._by_pk(User, to_user_id)
-    if membership is None or not role_at_least(membership, Role.ADMIN.value):
-        reasons.append("That person needs to be an admin of this entity first.")
-    elif account is None or not getattr(account, "approved", False):
+    if account is None or not getattr(account, "approved", False):
         reasons.append("That account isn't active, so it can't take on the billing.")
     return reasons
 
@@ -1779,10 +1947,13 @@ def _blockers_money_settled(rows, from_user_id, to_user_id) -> list[str]:
         reasons.append(
             "This entity has a payment outstanding. Settle it first, then hand it over."
         )
-    if store.payer_is_dunning(to_user_id):
+    # The RECIPIENT's own trouble: asked at the ACCEPT only (``at_offer`` passes None), and
+    # said to them - they are the one who reads it, above a disabled Accept (the owner,
+    # 2026-12-12: the offer is still sent and waits, pending, until it is settled).
+    if to_user_id and store.payer_is_dunning(to_user_id):
         reasons.append(
-            "That person has a payment still being collected, so they can't take on "
-            "another entity right now."
+            "You have a payment still being collected. Settle it first, then you can "
+            "accept this transfer."
         )
 
     # 3. A pending cancel-extension is money the OUTGOING payer owes. It rides the module

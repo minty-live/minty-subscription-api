@@ -42,7 +42,7 @@ me_router = Router(auth=SelfBearerAuth())
 ROUTES = (
     ("GET", "/subscriptions"),
     ("GET", "/subscriptions/subscriber-options"),
-    ("POST", "/subscriptions/invite-admin"),  # forwards to Flask (core/flask_client.py)
+    ("POST", "/subscriptions/transfer/invite"),  # invites through accounts-api (core/flask_client.py)
     ("POST", "/subscriptions/transfer"),
     ("POST", "/subscriptions/transfer/respond"),
     ("POST", "/subscriptions/transfer/seen"),
@@ -67,10 +67,11 @@ ROUTES = (
     ("POST", "/billing/accounts/move"),
 )
 
-#: Flask forwards the invitation here: its bearer-authenticated onboarding invite endpoint
-#: (``entity/routes/create.py::onboarding_invite``), which enforces USER_INVITE and the role
-#: rank for the token's user and answers ``{"error": ...}`` / ``{"status": "success",
-#: "email_sent": ...}``. The invitation row, its token and its email stay Flask's until Part 3.
+#: Invite + transfer forwards the invitation here: accounts-api's bearer-authenticated
+#: onboarding invite endpoint (``hub/onboarding.py::onboarding_invite``), which enforces
+#: USER_INVITE and the role rank for the token's user and answers ``{"error": ...}`` /
+#: ``{"status": "success", "invitation": {...}}``. Sent with ``send_email: false``: the
+#: transfer's email is the only one (the owner, 2026-12-12).
 INVITE_PATH = "/api/onboarding/invite"
 
 
@@ -127,36 +128,6 @@ def my_subscriber_options(request):
     return respond(payload)
 
 
-@me_router.post("/subscriptions/invite-admin", summary="Invite someone into a company as an admin")
-def my_invite_admin(request):
-    """Body: ``{"entity": id, "email": ...}``. The ONLY write the payer portal performs against
-    Minty's own tables, and it is deliberately the smallest one on this screen: it adds a
-    MEMBER, it does not move a payer. The gates (payer of the company, USER_INVITE) are the
-    service's; the invitation itself is Flask's, reached through ``core.flask_client``."""
-    from billing.services import portal
-
-    uid = user_id(request)
-    payload = body(request)
-    entity_id = str(payload.get("entity") or "").strip()
-    email = str(payload.get("email") or "").strip()
-    if not entity_id:
-        return error("entity is required", 400)
-    try:
-        ok, message = portal.invite_admin_to_entity(
-            uid, entity_id, email,
-            # send(body) -> (payload, status): Flask, as the caller, with the caller's token.
-            send=lambda invite: flask_client.forward(request, INVITE_PATH, json=invite),
-        )
-    except Exception:
-        logger.exception("invite-admin failed for user {} entity {}", uid, entity_id)
-        return error("Could not send that invitation.", 500)
-    if not ok:
-        # 422: the request was understood and refused for a stated reason the form shows
-        # against the field - already a member, already invited, not an address.
-        return error(message, 422)
-    return respond({"ok": True, "message": message})
-
-
 # --- Handovers ------------------------------------------------------------------------
 
 
@@ -209,6 +180,30 @@ def my_transfer_initiate(request):
         ),
         description="transfer initiate",
     )
+
+
+@me_router.post(
+    "/subscriptions/transfer/invite",
+    summary="Offer a company's subscription to an address: a member, or someone invited with it",
+)
+def my_transfer_invite(request):
+    """Body: ``{entity, email}``. "Invite someone new" on Transfer Subscription (the owner,
+    2026-12-12): ONE step. A member of the company (any role) is offered the transfer as if
+    picked; anybody else gets an admin invitation with the offer, and one email - the
+    transfer's. The gates (subscriber of the company, USER_INVITE) are the service's; the
+    invitation row is accounts-api's, reached through ``core.flask_client``."""
+    from billing.services import portal
+
+    def handler(uid, payload):
+        entity_id = _required(payload, "entity")
+        email = str(payload.get("email") or "").strip()
+        return portal.invite_and_transfer(
+            uid, entity_id, email,
+            # send(body) -> (payload, status): accounts-api, as the caller, with their token.
+            send=lambda invite: flask_client.forward(request, INVITE_PATH, json=invite),
+        )
+
+    return _transfer_call(request, handler, description="transfer invite")
 
 
 @me_router.post("/subscriptions/transfer/respond", summary="Accept or decline a handover offered to you")
