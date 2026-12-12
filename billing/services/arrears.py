@@ -10,7 +10,8 @@ The rule now: charge only what was used, then start again.
 
 * **At termination** the abandoned renewal is VOIDED (no longer due, no Retry), and each
   company's share of it - per module - is recorded in ``subscription_arrears`` as ``owed``: from
-  the start of the failed period to the moment access ended, priced like every proration (the
+  the start of the failed period to the moment that module's access ended (its ``terminate``
+  audit row; never past the window, never past now), priced like every proration (the
   company's line on that invoice x elapsed seconds / period seconds, rounded half away from zero,
   ``billing._round_money``). A bundle line is split by the marginal rule
   (``checkout._leaving_marginal``: sorted order, the first module its single price, each later
@@ -35,13 +36,15 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
 from django.db import transaction
-from minty_db.models import SubscriptionArrears, SubscriptionInvoice
+from django.db.models import Q
+from minty_db.models import SubscriptionArrears, SubscriptionAuditLog, SubscriptionInvoice
 
 from billing.services import store
 from billing.services._log import logger
 from billing.services.billing import Line, Period, _round_money
 from billing.services.constants import (
     AUDIT_ARREARS_RECORDED,
+    AUDIT_TERMINATE,
     OUTCOME_SUCCEEDED,
     PHASE_CANCELLED,
     PHASE_PAST_DUE,
@@ -109,6 +112,42 @@ def ended_at_for(period: Period, window_days: int) -> datetime:
     ``paid_through``) plus the window - the instant ``access.access_end`` and
     ``dunning.suspension_at`` use - never past the period's end."""
     return min(period.start + timedelta(days=int(window_days)), period.end)
+
+
+def _access_ended(entity_id: str, code: str, row, period: Period) -> datetime | None:
+    """When this module's access actually ended (or ends), as recorded - None when nothing says.
+
+    A terminated module: its last ``terminate`` audit row since the failed period began - the
+    access end it carries, else the moment the sweep terminated it (an upper bound: access had
+    run out by then). A module still cancelling: its own ``app_access_until``.
+    """
+    phase = getattr(row, "phase", None)
+    if phase == PHASE_SCHEDULED_CANCEL:
+        until = getattr(row, "app_access_until", None)
+        return _aware(until) if until else None
+    entry = (
+        SubscriptionAuditLog.objects.filter(
+            entity_id=str(entity_id),
+            function_code=code,
+            action=AUDIT_TERMINATE,
+        )
+        # This period's termination: one whose access end, or failing that whose own time,
+        # falls in it.
+        .filter(
+            Q(app_access_until__gte=period.start)
+            | Q(app_access_until__isnull=True, created_at__gte=period.start)
+        )
+        .order_by("-created_at")
+        .first()
+    )
+    if entry is None:
+        return None
+    return _aware(entry.app_access_until or entry.created_at)
+
+
+def _used_until(*bounds: datetime | None, start: datetime) -> datetime:
+    """The earliest of ``bounds`` that is set, never before ``start``."""
+    return max(min(b for b in bounds if b is not None), start)
 
 
 def _plan_name(product_name: str | None) -> str:
@@ -180,7 +219,9 @@ def _abandoned_renewals(payer_user_id=None, now: datetime | None = None, window_
         yield invoice, period
 
 
-def _plan_write_off(invoice, period: Period, window_days: int) -> WriteOff | None:
+def _plan_write_off(
+    invoice, period: Period, window_days: int, now: datetime
+) -> WriteOff | None:
     """What one abandoned renewal owes, per company and module - or None while any company on it
     is still past due (the sweep has not terminated it yet; the next pass will)."""
     lines = [ln for ln in store.invoice_lines(invoice.id) if int(ln.amount or 0) > 0]
@@ -201,7 +242,11 @@ def _plan_write_off(invoice, period: Period, window_days: int) -> WriteOff | Non
         period=period,
     )
     names = _codes_by_plan_name()
-    ended_at = ended_at_for(period, window_days)
+    # Days are owed only up to when access really ended - never past the window, and never
+    # past ``now``: days not yet lived are not a debt (2026-12-12; a write-off once charged
+    # terminated modules to the end of a window longer than the one they had, and cancelling
+    # modules their whole extension up front).
+    window_end = ended_at_for(period, window_days)
     for line in lines:
         entity_id = str(line.entity_id)
         codes = names.get(_plan_name(line.product_name))
@@ -219,12 +264,19 @@ def _plan_write_off(invoice, period: Period, window_days: int) -> WriteOff | Non
             if getattr(by_entity.get(entity_id, {}).get(c), "phase", None) in _ENDING
         ]
         if _is_extension(line):
-            # Access a cancellation bought, already used: owed whole, by the module it was for.
+            # Access a cancellation bought: owed for the part of it used so far, by the module
+            # it was for.
             start = _aware(line.period_start) if line.period_start else period.start
             end = _aware(line.period_end) if line.period_end else period.end
+            span = Period(start, end)
             for code in ended:
-                plan.shares.append(Share(entity_id, code, int(line.amount),
-                                         int(line.unit_amount or 0), start, end, end))
+                row = by_entity[entity_id][code]
+                used_to = _used_until(
+                    end, _access_ended(entity_id, code, row, period), now, start=start
+                )
+                plan.shares.append(Share(entity_id, code,
+                                         used_share(int(line.amount), span, used_to),
+                                         int(line.unit_amount or 0), start, end, used_to))
             continue
         if not ended:
             # The company was not terminated with this card (moved, or still running): its line
@@ -235,10 +287,26 @@ def _plan_write_off(invoice, period: Period, window_days: int) -> WriteOff | Non
             )
             continue
         units = marginal_units(codes)
-        parts = split(used_share(int(line.amount), period, ended_at), units)
+        ends = {
+            code: _used_until(
+                window_end,
+                _access_ended(entity_id, code, by_entity[entity_id][code], period),
+                now,
+                start=period.start,
+            )
+            for code in ended
+        }
+        if len(set(ends.values())) == 1:
+            # One end for every module: the line's own rounded figure, split - so restarting
+            # them all charges exactly it.
+            ended_at = next(iter(ends.values()))
+            parts = split(used_share(int(line.amount), period, ended_at), units)
+        else:
+            whole = split(int(line.amount), units)
+            parts = {code: used_share(whole[code], period, ends[code]) for code in ended}
         for code in ended:
             plan.shares.append(Share(entity_id, code, parts[code], units[code],
-                                     period.start, period.end, ended_at))
+                                     period.start, period.end, ends[code]))
     plan.shares = _merged(plan.shares, period)
     return plan
 
@@ -326,7 +394,7 @@ def write_off_abandoned(now: datetime, *, payer_user_id=None, apply: bool = True
     window = policy.current().past_due_window_days
     out: list[WriteOff] = []
     for invoice, period in list(_abandoned_renewals(payer_user_id, now, window)):
-        plan = _plan_write_off(invoice, period, window)
+        plan = _plan_write_off(invoice, period, window, now)
         if plan is None:
             continue
         out.append(plan)
@@ -359,13 +427,12 @@ def write_off_abandoned(now: datetime, *, payer_user_id=None, apply: bool = True
 
 
 def owed_rows(entity_id, codes) -> list[SubscriptionArrears]:
-    """The owed unpaid-days rows of these modules of one company, oldest first."""
-    wanted = [str(c).upper() for c in codes]
-    return list(
-        SubscriptionArrears.objects.filter(
-            entity_id=str(entity_id), function_code__in=wanted, state=STATE_OWED
-        ).order_by("period_start", "function_code")
-    )
+    """The owed unpaid-days rows of these modules of one company (every module when ``codes``
+    is None), oldest first."""
+    rows = SubscriptionArrears.objects.filter(entity_id=str(entity_id), state=STATE_OWED)
+    if codes is not None:
+        rows = rows.filter(function_code__in=[str(c).upper() for c in codes])
+    return list(rows.order_by("period_start", "function_code"))
 
 
 def planned_shares(entity_id, codes, plans: list[WriteOff]) -> list[Share]:

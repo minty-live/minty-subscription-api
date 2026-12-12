@@ -14,6 +14,12 @@ a) **Unpaid days** - what the module used while past due, from the failed period
 b) **New period** - from now to the next billing date, prorated and at the marginal price beside
    any module still running (``changes.build_change``, the figure every mid-period start uses).
 
+A module still CANCELLING (``scheduled_cancel``, riding out the days its cancellation bought)
+can owe unpaid days too: cancelled during a past-due window that then ran out, its renewal was
+written off with its share. Keeping it is this same reactivation - ``renew`` would put it back
+for free, so it refuses and points here (``checkout.reactivate_module``) - and its extension
+goes, since the extension's days are among the unpaid ones.
+
 The anchor never moves; from the next billing date the normal renewal applies. The quote
 (``quote``) is the same arithmetic as the charge and is shown before it; confirming writes a
 per-module consent row. A decline restores nothing, settles nothing and leaves the attempt's
@@ -21,6 +27,8 @@ invoice voided, so the debt is never recorded twice and the customer can try aga
 """
 
 from __future__ import annotations
+
+import uuid
 
 from django.db import transaction
 
@@ -33,6 +41,7 @@ from billing.services.constants import (
     OUTCOME_SUCCEEDED,
     PHASE_ACTIVE,
     PHASE_CANCELLED,
+    PHASE_SCHEDULED_CANCEL,
 )
 
 KEY_KIND = "reactivate"
@@ -50,13 +59,52 @@ def ended_paid_codes(entity_id) -> set[str]:
     }
 
 
-def _wanted(entity, codes) -> set[str]:
+def owing_cancelling_codes(entity_id, planned=()) -> set[str]:
+    """The paid modules of this company still cancelling that owe unpaid days - recorded, or
+    ``planned`` on a renewal the sweep has not written off yet. Reactivate covers them; Resume
+    refuses them."""
+    if not _is_uuid(entity_id):
+        return set()
+    owing = {str(r.function_code).upper() for r in arrears.owed_rows(entity_id, None)}
+    owing |= {
+        s.code for plan in planned for s in plan.shares if str(s.entity_id) == str(entity_id)
+    }
+    return {
+        str(row.function_code).upper()
+        for row in store.module_rows_for_entity(entity_id)
+        if row.phase == PHASE_SCHEDULED_CANCEL
+        and row.first_billed_at is not None
+        and str(row.function_code).upper() in owing
+    }
+
+
+def _is_uuid(value) -> bool:
+    """Ids here are UUIDs; anything else (the engine tests' stand-ins, "e1" / "u1") owns no
+    invoice and no unpaid days."""
+    try:
+        uuid.UUID(str(value))
+    except ValueError:
+        return False
+    return True
+
+
+def planned_for(entity_id, now):
+    """The write-offs the sweep has not made yet for this company's payer (a read). A payer id
+    that is not a UUID owns no invoice, so there is nothing to plan."""
+    payer = _payer(entity_id, None)
+    if not _is_uuid(payer):
+        return []
+    return arrears.write_off_abandoned(now, payer_user_id=payer, apply=False)
+
+
+def _wanted(entity, codes, planned=()) -> set[str]:
     from billing.services.checkout import CheckoutError
 
     wanted = {str(c).strip().upper() for c in (codes or []) if str(c).strip()}
     if not wanted:
         raise CheckoutError("Choose a module to reactivate.", status=422)
-    not_ended = sorted(wanted - ended_paid_codes(entity.id))
+    allowed = ended_paid_codes(entity.id) | owing_cancelling_codes(entity.id, planned)
+    not_ended = sorted(wanted - allowed)
     if not_ended:
         raise CheckoutError(
             f"Only an ended paid subscription can be reactivated ({', '.join(not_ended)}).",
@@ -66,8 +114,9 @@ def _wanted(entity, codes) -> set[str]:
 
 
 def _payer(entity_id, wanted) -> str | None:
+    """The payer of ``wanted`` (any of the company's modules when None)."""
     for row in store.module_rows_for_entity(entity_id):
-        if str(row.function_code).upper() in wanted and row.payer_user_id:
+        if (wanted is None or str(row.function_code).upper() in wanted) and row.payer_user_id:
             return str(row.payer_user_id)
     return None
 
@@ -138,10 +187,12 @@ def _continuing(entity_id) -> set[str]:
 def quote(entity, user, codes) -> dict:
     """What reactivating ``codes`` charges today - line by line - and what follows. A READ: an
     abandoned renewal the sweep has not written off yet is priced as it will be, not written."""
-    wanted = _wanted(entity, codes)
-    payer = _payer(entity.id, wanted) or getattr(user, "id", None)
     now = clock.now()
-    planned = arrears.write_off_abandoned(now, payer_user_id=payer, apply=False)
+    planned = planned_for(entity.id, now)
+    wanted = _wanted(entity, codes, planned)
+    payer = _payer(entity.id, wanted) or getattr(user, "id", None)
+    if payer != _payer(entity.id, None):
+        planned = arrears.write_off_abandoned(now, payer_user_id=payer, apply=False)
     items = arrears.owed_rows(entity.id, wanted) + arrears.planned_shares(entity.id, wanted, planned)
     invoice, period = _price(entity, wanted, payer, now, items)
     return _view(invoice, period, entity.id, wanted, payer)
@@ -158,13 +209,14 @@ def reactivate(entity, user, codes, *, confirmed: bool = False) -> dict:
     from billing.services.checkout import (
         CheckoutError,
         ConfirmationNeeded,
+        _reprice_pending_extensions,
         _resolve_customer_id,
         _set_module_access,
         _shown_plan,
         _void_unpaid_invoice,
     )
 
-    wanted = _wanted(entity, codes)
+    wanted = _wanted(entity, codes, planned_for(entity.id, clock.now()))
     payer = _payer(entity.id, wanted)
     if not confirmed:
         raise ConfirmationNeeded(quote(entity, user, wanted))
@@ -244,10 +296,19 @@ def reactivate(entity, user, codes, *, confirmed: bool = False) -> dict:
     record = (
         store.invoice_for_external_id(result.get("id")) if result and result.get("id") else None
     )
+    before = {
+        str(row.function_code).upper(): row.phase
+        for row in store.module_rows_for_entity(entity.id)
+        if str(row.function_code).upper() in wanted
+    }
     with transaction.atomic():
         arrears.settle(owed, record.id if record is not None else None, now)
         for code in sorted(wanted):
-            store.upsert_module_row(entity.id, code, payer, phase=PHASE_ACTIVE, app_access_until=None)
+            fields = {"phase": PHASE_ACTIVE, "app_access_until": None}
+            if before.get(code) == PHASE_SCHEDULED_CANCEL:
+                # Its extension's days are among the unpaid ones just charged.
+                fields.update(extension_amount=None, extension_state=None)
+            store.upsert_module_row(entity.id, code, payer, **fields)
         store.set_group_paid_through(group.id, period.end)
         plan = _shown_plan(entity.id)
         for code in sorted(wanted):
@@ -263,7 +324,7 @@ def reactivate(entity, user, codes, *, confirmed: bool = False) -> dict:
                 actor_user_id=getattr(user, "id", None),
                 action=AUDIT_REACTIVATE,
                 outcome=OUTCOME_SUCCEEDED,
-                phase_before=PHASE_CANCELLED,
+                phase_before=before.get(code, PHASE_CANCELLED),
                 phase_after=PHASE_ACTIVE,
                 note=(
                     f"reactivated; charged {charged['total_formatted']} {charged['currency']} "
@@ -273,6 +334,10 @@ def reactivate(entity, user, codes, *, confirmed: bool = False) -> dict:
             )
     for code in sorted(wanted):
         _set_module_access(entity.id, code, True)
+    staying = {c for c, phase in before.items() if phase == PHASE_SCHEDULED_CANCEL}
+    if staying:
+        # A module no longer leaving changes what the others still leaving are worth.
+        _reprice_pending_extensions(entity, payer, no_longer_leaving=staying)
     return charged
 
 

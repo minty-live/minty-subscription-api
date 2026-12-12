@@ -525,3 +525,220 @@ def test_a_company_with_no_card_is_refused_not_billed_elsewhere(factories, monke
 
     assert refused.value.status == 402 and gateway.issued == []
     assert refused.value.message.startswith("Choose a card")
+
+
+# --- a module still cancelling that owes unpaid days (the Resume gap, 2026-12-12) ---------------
+
+
+def _cancelling_owes(factories, monkeypatch):
+    """Payment Request cancelled during the window, its access running past it: the renewal is
+    written off with Payment Request's share and extension owed, while the module is STILL
+    ``scheduled_cancel`` - its Resume would otherwise put it back for free."""
+    from minty_db.models import SubscriptionInvoiceLine
+
+    from billing.services import arrears, store
+
+    gateway = _Gateway(monkeypatch)
+    payer, group, (acme,), invoice = _world(factories, (("Acme", ("PETTY_CASH", "PAYMENT_REQUEST")),))
+    store.upsert_module_row(acme.id, "PETTY_CASH", payer.id, phase="cancelled")
+    store.upsert_module_row(
+        acme.id, "PAYMENT_REQUEST", payer.id, phase="scheduled_cancel",
+        app_access_until=PERIOD_END + timedelta(days=3),
+        extension_amount=1867, extension_state="invoiced",
+    )
+    SubscriptionInvoiceLine.objects.create(
+        id=uuid.uuid4(), invoice_id=invoice.id, entity_id=acme.id, entity_name="Acme",
+        product_name="Payment Request (access after cancellation)", amount=1867, kind="full",
+        period_start=FAILED, period_end=FAILED + timedelta(days=2), unit_amount=28000,
+    )
+    arrears.write_off_abandoned(SWEEP, payer_user_id=payer.id)
+    assert _owed(acme.id)[(str(acme.id), "PAYMENT_REQUEST")] == (13549 + 1867, "owed")
+    return gateway, payer, group, acme
+
+
+def test_resume_refuses_a_cancelling_module_that_owes_unpaid_days(factories, monkeypatch):
+    """Resume would restore it and never charge what it owes: refused, pointing at Reactivate,
+    and nothing changes."""
+    from billing.services import checkout
+
+    gateway, payer, _group, acme = _cancelling_owes(factories, monkeypatch)
+    _clock(monkeypatch, RESTART)
+
+    with pytest.raises(checkout.CheckoutError) as refused:
+        checkout.reactivate_module(acme, payer, "PAYMENT_REQUEST", confirmed=True)
+
+    assert refused.value.status == 409
+    assert "unpaid days" in refused.value.message
+    assert _phase(acme.id, "PAYMENT_REQUEST") == "scheduled_cancel"
+    assert _owed(acme.id)[(str(acme.id), "PAYMENT_REQUEST")] == (15416, "owed")
+    assert gateway.issued == []
+
+
+def test_reactivating_a_cancelling_module_charges_its_unpaid_days_and_the_new_period(factories, monkeypatch):
+    """The same module through Reactivate: one invoice - its unpaid days (share + extension,
+    154.16) and the new period from 2 Feb (117.42) - then it carries on, paid to 15 Feb, its
+    extension gone (the extension's days are in the unpaid ones)."""
+    from minty_db.models import SubscriptionAuditLog
+
+    from billing.services import store
+
+    gateway, payer, group, acme = _cancelling_owes(factories, monkeypatch)
+    _clock(monkeypatch, RESTART)
+
+    charged = _reactivate(acme, payer, ("PAYMENT_REQUEST",))
+
+    (issued, _kw), = gateway.issued
+    assert [(ln.kind, ln.amount) for ln in issued.lines] == [("arrears", 15416), ("remaining", 11742)]
+    assert charged["total"] == 27158
+    row = store.module_row(acme.id, "PAYMENT_REQUEST")
+    assert (row.phase, row.app_access_until, row.extension_amount, row.extension_state) == (
+        "active", None, None, None,
+    )
+    assert _owed(acme.id)[(str(acme.id), "PAYMENT_REQUEST")] == (15416, "settled")
+    assert store.billing_group(group.id).paid_through == PERIOD_END
+    audit = SubscriptionAuditLog.objects.filter(entity_id=acme.id, action="reactivate").get()
+    assert (audit.phase_before, audit.phase_after) == ("scheduled_cancel", "active")
+
+
+def test_the_quote_covers_a_cancelling_module_that_owes(factories, monkeypatch):
+    from billing.services import reactivation
+
+    _gateway, payer, _group, acme = _cancelling_owes(factories, monkeypatch)
+    _clock(monkeypatch, RESTART)
+
+    quote = reactivation.quote(acme, payer, ["PAYMENT_REQUEST"])
+
+    assert [(ln["kind"], ln["amount"]) for ln in quote["lines"]] == [
+        ("unpaid_days", 15416), ("new_period", 11742),
+    ]
+
+
+def test_a_cancelling_module_that_owes_nothing_still_resumes_and_cannot_be_reactivated(factories, monkeypatch):
+    """A plain cancellation (its renewal paid): Resume as before; Reactivate is not for it."""
+    from billing.services import checkout, store
+
+    _Gateway(monkeypatch)
+    payer, _group, (acme,), invoice = _world(factories, phase="scheduled_cancel")
+    store.settle_invoice(invoice.id, status="paid")
+    _clock(monkeypatch, RESTART)
+
+    with pytest.raises(checkout.CheckoutError) as refused:
+        _reactivate(acme, payer)
+    assert refused.value.status == 422
+
+    checkout.reactivate_module(acme, payer, "PETTY_CASH", confirmed=True)
+    assert _phase(acme.id, "PETTY_CASH") == "active"
+
+
+def test_the_card_names_what_a_cancelling_module_owes(factories, monkeypatch):
+    """The page model says so (``arrears_owed``), so the hub routes its tick to Reactivate."""
+    from billing.services import cards
+
+    _gateway, payer, _group, acme = _cancelling_owes(factories, monkeypatch)
+    _clock(monkeypatch, RESTART)
+    from billing.services import stripe_client
+
+    monkeypatch.setattr(stripe_client, "customer_default_payment_method", lambda cid: CARD)
+
+    card = next(c for c in cards.get_module_cards(str(acme.id)) if c["code"] == "PAYMENT_REQUEST")
+    assert card["terminated"] is False
+    assert card["arrears_owed"] == 15416
+
+
+# --- only the days actually used (2026-12-12) ---------------------------------------------------
+
+
+def _terminated_on(entity, payer, code, when):
+    """The module terminated, its access having run out at ``when`` (as the sweep records it)."""
+    from billing.services import store
+    from billing.services.constants import AUDIT_TERMINATE, OUTCOME_SUCCEEDED
+
+    store.upsert_module_row(entity.id, code, payer.id, phase="cancelled")
+    store.record_action(
+        entity_id=entity.id, function_code=code, payer_user_id=payer.id,
+        action=AUDIT_TERMINATE, outcome=OUTCOME_SUCCEEDED,
+        phase_before="past_due", phase_after="cancelled", app_access_until=when,
+        note="past-due grace ran out; subscription terminated",
+    )
+
+
+def _owed_row(entity_id, code):
+    from minty_db.models import SubscriptionArrears
+
+    return SubscriptionArrears.objects.get(entity_id=entity_id, function_code=code)
+
+
+def test_the_sweep_records_when_access_ran_out_on_the_terminate_row(factories, monkeypatch):
+    """A past-due row has no access date of its own: the sweep writes paid_through + the window
+    on the audit row, which the unpaid days are counted up to."""
+    from minty_db.models import SubscriptionAuditLog
+
+    _Gateway(monkeypatch)
+    _payer, _group, (acme,), _invoice = _world(factories)
+
+    _terminate(monkeypatch)
+
+    entry = SubscriptionAuditLog.objects.get(entity_id=acme.id, action="terminate")
+    assert entry.app_access_until == TERMINATED
+    assert _owed_row(acme.id, "PETTY_CASH").ended_at == TERMINATED
+
+
+def test_a_module_cut_off_before_the_window_ends_owes_only_to_then(factories, monkeypatch):
+    """Terminated on day 5 (a shorter window in force then): 280 x 5/31 = 45.16, not the 15 days
+    the window has now."""
+    from billing.services import arrears
+
+    _Gateway(monkeypatch)
+    payer, _group, (acme,), _invoice = _world(factories)
+    _terminated_on(acme, payer, "PETTY_CASH", FAILED + timedelta(days=5))
+
+    arrears.write_off_abandoned(SWEEP, payer_user_id=payer.id)
+
+    assert _owed() == {(str(acme.id), "PETTY_CASH"): (4516, "owed")}
+    assert _owed_row(acme.id, "PETTY_CASH").ended_at == FAILED + timedelta(days=5)
+
+
+def test_a_bundle_whose_modules_ended_on_different_days_owes_each_its_own_days(factories, monkeypatch):
+    """Payment Request (its marginal 280) to the window's end, 15 days; Petty Cash (the 120 it
+    adds) cut off on day 5: 280 x 15/31 = 135.48 and 120 x 5/31 = 19.35."""
+    from billing.services import arrears
+
+    _Gateway(monkeypatch)
+    payer, _group, (acme,), _invoice = _world(factories, (("Acme", ("PETTY_CASH", "PAYMENT_REQUEST")),))
+    _terminated_on(acme, payer, "PETTY_CASH", FAILED + timedelta(days=5))
+    _terminated_on(acme, payer, "PAYMENT_REQUEST", TERMINATED)
+
+    arrears.write_off_abandoned(SWEEP, payer_user_id=payer.id)
+
+    assert _owed() == {
+        (str(acme.id), "PAYMENT_REQUEST"): (13548, "owed"),
+        (str(acme.id), "PETTY_CASH"): (1935, "owed"),
+    }
+
+
+def test_a_cancellation_still_running_owes_its_extension_only_up_to_now(factories, monkeypatch):
+    """An extension bought to day 40 is not a debt for days not yet lived: written off on day 15
+    (plus an hour) it owes 361 of its 960 hours - 40.00 x 361/960 = 15.04 - never an end after
+    now."""
+    from minty_db.models import SubscriptionInvoiceLine
+
+    from billing.services import arrears, store
+
+    _Gateway(monkeypatch)
+    payer, _group, (acme,), invoice = _world(factories, (("Acme", ("PETTY_CASH", "PAYMENT_REQUEST")),))
+    store.upsert_module_row(acme.id, "PETTY_CASH", payer.id, phase="cancelled")
+    store.upsert_module_row(
+        acme.id, "PAYMENT_REQUEST", payer.id, phase="scheduled_cancel",
+        app_access_until=FAILED + timedelta(days=40),
+        extension_amount=4000, extension_state="invoiced",
+    )
+    SubscriptionInvoiceLine.objects.create(
+        id=uuid.uuid4(), invoice_id=invoice.id, entity_id=acme.id, entity_name="Acme",
+        product_name="Payment Request (access after cancellation)", amount=4000, kind="full",
+        period_start=FAILED, period_end=FAILED + timedelta(days=40), unit_amount=28000,
+    )
+
+    arrears.write_off_abandoned(SWEEP, payer_user_id=payer.id)
+
+    assert _owed(acme.id)[(str(acme.id), "PAYMENT_REQUEST")] == (13549 + 1504, "owed")
+    assert _owed_row(acme.id, "PAYMENT_REQUEST").ended_at == SWEEP

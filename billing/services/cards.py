@@ -242,6 +242,9 @@ def get_module_cards(entity_id: str) -> list[dict]:
         terminated = bool(
             row is not None and phase == PHASE_CANCELLED and not never_billed and not granted
         )
+        # A paid module still cancelling can owe unpaid days too (cancelled during a past-due
+        # window that ran out): the hub keeps it with Reactivate, not Resume (2026-12-12).
+        cancelling_paid = bool(row is not None and phase == PHASE_SCHEDULED_CANCEL and not never_billed)
 
         plan = plans_by_code.get(code.upper())
         amount = (
@@ -347,10 +350,11 @@ def get_module_cards(entity_id: str) -> list[dict]:
                 # window ran out, or when the days its own cancellation bought ran out. The card
                 # reads "Subscription Suspended" with Reactivate Subscription, which charges
                 # ``arrears_owed`` (the unpaid past-due days, minor units; 0 after a plain
-                # cancellation) with the new period (``reactivation.py``).
+                # cancellation) with the new period (``reactivation.py``). A module still
+                # cancelling that owes them carries them too: its tick is Reactivate's.
                 "terminated": terminated,
                 "arrears_owed": (
-                    arrears.owed_minor(entity_id, code) if terminated else 0
+                    arrears.owed_minor(entity_id, code) if terminated or cancelling_paid else 0
                 ),
                 # What the request gate answers for this module. The card's "is it on"
                 # branch reads THIS, not subscription_status, so what the page shows and

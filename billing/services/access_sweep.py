@@ -231,7 +231,16 @@ def sweep_expired_module_access(payer_user_id=None) -> dict:
                 # left a module nobody could use still offering Renew or Pay now for
                 # something already over. A trial is left alone — the trial-end job owns
                 # that transition (see checkout.terminate_lapsed_module).
-                checkout.terminate_lapsed_module(row)
+                checkout.terminate_lapsed_module(
+                    row,
+                    access.access_end(
+                        phase=row.phase,
+                        trial_end=row.trial_end,
+                        app_access_until=row.app_access_until,
+                        period_end=paid_through,
+                        past_due_grace_days=grace_days,
+                    ),
+                )
                 disabled.append(
                     {"entity_id": entity_id, "code": code}
                 )

@@ -2374,7 +2374,7 @@ def _expire_due_trial(row, *, audit: bool = True) -> None:
     )
 
 
-def terminate_lapsed_module(row) -> bool:
+def terminate_lapsed_module(row, access_ended_at=None) -> bool:
     """End a wound-down module whose access has now actually run out. Returns whether
     it moved.
 
@@ -2404,7 +2404,10 @@ def terminate_lapsed_module(row) -> bool:
     if phase not in (PHASE_SCHEDULED_CANCEL, PHASE_PAST_DUE):
         return False
 
-    ended_at = getattr(row, "app_access_until", None)
+    # ``access_ended_at``: when access ran out, as the sweep worked it out (a past-due row has
+    # no ``app_access_until`` of its own - its end is paid_through + the window in force). The
+    # audit row keeps it: the unpaid days are counted up to it (``arrears._access_ended``).
+    ended_at = getattr(row, "app_access_until", None) or access_ended_at
     store.upsert_module_row(
         row.entity_id,
         row.function_code,
@@ -3524,6 +3527,21 @@ def reactivate_module(entity, user, function_code: str, *, confirmed: bool = Fal
             actor_user_id=getattr(user, "id", None), plan=_shown_plan(entity.id),
         )
         return
+
+    # A paid module cancelled during a past-due window that then ran out owes the unpaid days
+    # its written-off renewal recorded (2026-12-12). Resuming it here would put it back and never
+    # charge them, so it goes through Reactivate, which quotes and charges them with the new
+    # period (``reactivation.py``).
+    from billing.services import reactivation
+
+    if code in reactivation.owing_cancelling_codes(
+        entity.id, reactivation.planned_for(entity.id, clock.now())
+    ):
+        raise CheckoutError(
+            "This module has unpaid days from a failed payment. Keeping it pays them: "
+            "review the charge and confirm it first.",
+            status=409,
+        )
 
     # A PAID module cancelled: its consent was withdrawn, so re-activating it shows the price
     # and billing date again (the owner, 2026-12-11) unless the caller says the payer saw them.
