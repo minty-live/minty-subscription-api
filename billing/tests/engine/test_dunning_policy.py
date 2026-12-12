@@ -112,11 +112,13 @@ def test_no_retry_after_the_deadline_even_with_attempts_left():
 def test_running_out_of_retries_does_NOT_cancel():
     """Exhausting retries means stop charging the card, not cancel the subscription.
 
-    With retries at 1/4/7/10/13 and a 15-day window, cancelling on exhaustion would end
-    access on day 13 while the past-due grace still promised 15 — and would remove the
-    customer's remaining chance to pay in the portal and recover."""
-    assert not should_give_up(day(7.1), FAILED_AT)
-    assert not should_attempt_now(day(7.1), FAILED_AT, attempts=MAX_ATTEMPTS)
+    With retries at 1/3/5 and a 7-day window, cancelling on exhaustion would end access on
+    day 5 while the past-due grace still promised 7 — and would remove the customer's
+    remaining chance to pay in the portal and recover."""
+    after_last = max(RETRY_OFFSETS_DAYS) + 0.1
+    assert after_last < GIVE_UP_AFTER_DAYS
+    assert not should_give_up(day(after_last), FAILED_AT)
+    assert not should_attempt_now(day(after_last), FAILED_AT, attempts=MAX_ATTEMPTS)
 
 
 def test_give_up_at_the_deadline_however_many_attempts_were_made():
@@ -160,14 +162,14 @@ def test_the_deadline_is_unchanged_when_the_renewal_ran_on_time():
 
 
 def test_a_late_renewal_cannot_push_collection_past_access():
-    """Period ended 1 Mar, worker down a week, so dunning starts on the 8th. Unclamped it
-    would retry to the 23rd while access ended on the 16th — a week of charging a card
+    """Period ended 1 Mar, worker down five days, so dunning starts on the 6th. Unclamped it
+    would retry to the 13th while access ended on the 8th — five days of charging a card
     for a customer who is locked out."""
     period_end = datetime(2027, 3, 1, 13, tzinfo=UTC)
-    started = datetime(2027, 3, 8, 13, tzinfo=UTC)          # a week late
-    access_ends = period_end + timedelta(days=GIVE_UP_AFTER_DAYS)   # 16 Mar
+    started = datetime(2027, 3, 6, 13, tzinfo=UTC)          # five days late
+    access_ends = period_end + timedelta(days=GIVE_UP_AFTER_DAYS)   # 8 Mar
 
-    assert give_up_at(started, GIVE_UP_AFTER_DAYS) == datetime(2027, 3, 23, 13, tzinfo=UTC)
+    assert give_up_at(started, GIVE_UP_AFTER_DAYS) == datetime(2027, 3, 13, 13, tzinfo=UTC)
     assert give_up_at(started, GIVE_UP_AFTER_DAYS, access_ends) == access_ends
 
 

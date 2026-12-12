@@ -696,6 +696,23 @@ def test_report_the_difference(monkeypatch):
 # invoice's tenth decline kills it. Scenario 1's card is fixed on day 97, five retries in, so
 # none of the tests above ever reach the limit; these do. Before the refresh, a card fixed on
 # the tenth day or later could never pay: every retry was refused until the give-up.
+#
+# The limit can only be reached on a long schedule. The shipped one is seven days with
+# retries on days 1, 3 and 5 (owner, 2026-12-12) - four declines at most - so these tests
+# run on the schedule the owner could still set: 15 days, a retry every day to the 13th.
+
+
+@pytest.fixture
+def daily_retries(monkeypatch):
+    from dataclasses import replace
+
+    from billing.services import policy
+
+    monkeypatch.setattr(
+        policy,
+        "DEFAULTS",
+        replace(policy.DEFAULTS, past_due_window_days=15, retry_offsets_days=tuple(range(1, 14))),
+    )
 
 
 def _third_renewal():
@@ -711,7 +728,7 @@ def _dies_and_is_fixed(group_id, days_after_renewal):
 
 
 @pytest.mark.parametrize("late", [10, 11, 12, 13])
-def test_a_card_fixed_after_stripe_gave_up_is_still_collected(monkeypatch, late):
+def test_a_card_fixed_after_stripe_gave_up_is_still_collected(monkeypatch, daily_retries, late):
     """THE POINT. The renewal plus nine retries are ten declines; the tenth retry finds the
     invoice dead, re-issues it, and from then on the replacement is what is charged - so a
     card fixed on day ten, eleven, twelve or thirteen still pays."""
@@ -727,7 +744,7 @@ def test_a_card_fixed_after_stripe_gave_up_is_still_collected(monkeypatch, late)
     assert world.collected() == MONTHLY_TOTAL * 4
 
 
-def test_a_card_never_fixed_is_refreshed_once_and_abandoned_at_give_up(monkeypatch):
+def test_a_card_never_fixed_is_refreshed_once_and_abandoned_at_give_up(monkeypatch, daily_retries):
     """One replacement, not one a day - and at the give-up it is left open, exactly as the
     original was before."""
     world = _World(ONE_CARD, failing={CARD_FAIL})
@@ -748,7 +765,7 @@ def test_a_card_fixed_before_stripe_gave_up_never_refreshes(monkeypatch):
     assert world.refreshes == []
 
 
-def test_pay_now_after_stripe_gave_up_refreshes_and_collects(monkeypatch):
+def test_pay_now_after_stripe_gave_up_refreshes_and_collects(monkeypatch, daily_retries):
     """The customer fixes the card after the tenth decline and presses Pay now that same day:
     the press is the call that finds the invoice dead, and it collects on the replacement."""
     world = _World(ONE_CARD, failing={CARD_FAIL})

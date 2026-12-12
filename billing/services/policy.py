@@ -161,10 +161,10 @@ def _load() -> Policy:
         return DEFAULTS
 
     if row is None:
-        # Not necessarily a fault — an app running before the migration, or a test app on
-        # SQLite where the schema is not materialised. Quiet, because the defaults ARE
-        # the shipped behaviour.
-        logger.debug("policy: no billing_policy row; using shipped defaults")
+        # Every database is seeded with the row (seed_catalogue.sql), so its absence is a
+        # fault worth seeing (owner, 2026-12-12: a fallback must never pass silently). The
+        # defaults are the shipped schedule - seven days, retries on days 1, 3 and 5.
+        logger.error("policy: no billing_policy row; using shipped defaults")
         return DEFAULTS
 
     window, offsets = _dunning_pair(row.past_due_window_days, row.retry_offsets_days)

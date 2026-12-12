@@ -39,7 +39,7 @@ Three of the shapes carry the bulk of the work:
                   Summary draws (38 of its 48 frames; ``UNREACHABLE_05A`` says why the
                   other ten are not here), each named for its frame and its state
                   ("M44 PC Active · PR Active"). Seven and a half weeks, and faithful
-                  for about eight days after the run: its suspended companies lapse then.
+                  for two to five days after the run: its suspended companies lapse then.
   the lifecycle   Scenario 1 — four companies living four months on one account: trials
                   that convert and trials that lapse, a module added mid-period,
                   cancellations, monthly renewals, and a card that starts declining and is
@@ -127,6 +127,7 @@ from django.core.management.base import BaseCommand
 from django.db import transaction
 
 from billing.services import _context
+from billing.services.access import PAST_DUE_GRACE_DAYS
 
 # Test tokens. `tok_chargeCustomerFail` attaches fine and then declines every charge —
 # which is what a card that stops working looks like, as opposed to one that was never
@@ -175,7 +176,8 @@ def _declines(spec: str) -> bool:
 #               later" — E1 and C1 exist to bill on precisely those days.
 #
 # Relevant lengths, from ``services.policy``: a trial is 30 days, a cancelled module keeps
-# access for 30, the past-due window is 15 and dunning retries on days 1..13.
+# access for 30, the past-due window is 7 and dunning retries on days 1, 3 and 5 (owner,
+# 2026-12-12; it was 15 and 1..13).
 
 def _end_of_run() -> datetime:
     """The last simulated day: today, at noon UTC. Every date hangs off this."""
@@ -305,8 +307,10 @@ EVENT_CODES = {
 # Every offset comes from the constants here, and the relations between them are
 # load-bearing. ``_check_catalogue`` asserts each relation at import instead of trusting
 # this comment to be kept true.
-ANCHOR_BUY = -35    # M44's two buys: the payer's FIRST charge, so its anchor. The renewal R
-                    # falls a calendar month later — between -7 and -4 with the month lengths
+ANCHOR_BUY = -33    # M44's two buys: the payer's FIRST charge, so its anchor. The renewal R
+                    # falls a calendar month later — between -5 and -2 with the month lengths
+                    # (-35 until the past-due window went to 7 days, 2026-12-12: R + 7 must
+                    # still lie ahead on the last day)
 BOUGHT = -20        # an ordinary purchase: a mid-period change that joins the anchor's cycle
 RUNNING = -16       # a trial still running on the last day: it ends at +14 ("Trial Active")
 LAPSED = -50        # a trial that has run out: it ends at -20 and, with no consent, EXPIRES
@@ -318,8 +322,8 @@ CANCELLED = -15     # inside R's period, so access runs to max(R, -15 + 30) = +1
                     # design's own "Ends in 15 days". The extension rides R's invoice
 FAILING = -8        # onto the declining card BEFORE R. R declines, that card's ACTIVE rows go
                     # past due (trials and cancellations keep their phase) and read SUSPENDED
-                    # until R + 15 — the catalogue's shelf life, roughly eight days
-CANCELLED_SUSPENDED = -2  # S55: both modules cancelled AFTER R declined them (R falls -7..-4)
+                    # until R + 7 — the catalogue's shelf life, two to five days
+CANCELLED_SUSPENDED = -1  # S55: both modules cancelled AFTER R declined them (R falls -5..-2)
 FAILING_CARD = f"F:{CARD_FAIL}"   # ONE card for every suspended company: one invoice, one
                                   # retry stream, and the rest of the account unaffected
 # The two billing accounts are NAMED for what happens to them. Unnamed, an account reads as
@@ -1064,11 +1068,11 @@ def _check_catalogue(catalogue: list, unreachable: dict) -> None:
     ANCHOR_BUY a week later and the renewal lands before FAILING, the declining card is
     never charged inside the run, and the nine suspended companies quietly render as their
     ACTIVE twins. The lengths are ``services.policy``'s defaults — a trial and a cancelled
-    module's access are 30 days, the past-due window is 15 — so a database whose
+    module's access are 30 days, the past-due window is 7 — so a database whose
     ``billing_policy`` says otherwise renders a different catalogue.
     """
     trial = cancel_access = 30
-    past_due = 15
+    past_due = PAST_DUE_GRACE_DAYS
     shortest, longest = 28, 31      # a calendar month: where R can fall after ANCHOR_BUY
     relations = {
         "R falls after FAILING": ANCHOR_BUY + shortest > FAILING,

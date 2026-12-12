@@ -450,7 +450,7 @@ of `Minty/docs/schema/01_schema_rebased.sql`):
 | Table | Holds |
 |---|---|
 | `billing_plan` | the price catalog (`code` = the module code, or the bundle `PAYMENT_REQUEST+PETTY_CASH`; minor units). Renamed from the old plan word `BILL` / `BILL+PETTY_CASH` in every database on 2026-11-03; there is no fallback, so a database still holding `BILL` rows prices nothing until renamed |
-| `billing_policy` | the singleton of windows: trial days, post-cancel access days, past-due window, retry offsets `1..13` |
+| `billing_policy` | the singleton of windows: trial days, post-cancel access days, past-due window (7 days, the General Terms' section 7) and retry offsets (`1,3,5`) - owner, 2026-12-12; it was 15 days and `1..13`. The code's defaults (`access.PAST_DUE_GRACE_DAYS`, `dunning.GIVE_UP_AFTER_DAYS`, `dunning.RETRY_OFFSETS_DAYS`) say the same, and a missing row is logged at ERROR |
 | `payer_billing_group` | a billing ACCOUNT: payer, its name (`billing_company`) and `billing_email`, the card it charges, `paid_through`, dunning state. Several per payer in the tables, but ONE while `store.MULTI_BILLING_ACCOUNTS` is off (§ the card rule); all renewing on the payer's one anchor; opened, renamed, re-carded and given companies from the portal (§2) |
 | `billing_account_payment_method` | the account's cards, one default |
 | `entity_billing_group` | which account pays for a company (one payer per company); `source` is how it got there — `capture`, `chosen`, `backfill`, `confirmed`, `transfer`, and `moved` for the portal's "Change billing account" |
@@ -607,7 +607,8 @@ Pinned by `test_each_item_carries_the_days_its_own_line_paid_for` in both engine
 cancels an invoice's PaymentIntent once it has been confirmed too many times — its docs: "a
 variable upper limit on how many times a PaymentIntent can be confirmed"; our test account: TEN
 declines, the eleventh call cancels — and a cancelled one "can't be undone": every later attempt
-fails with "This invoice can no longer be paid". With daily retries 1..13 that left retries
+fails with "This invoice can no longer be paid". With daily retries 1..13 (the schedule until
+2026-12-12; retries 1, 3 and 5 since, which never reach the limit) that left retries
 10–13 unable to collect, and a customer who fixed their card late unable to pay at all (by
 retry or by either Retry-payment button).
 - **Detection** — `billing_gateway.retry_invoice` reads the invoice with its `payment_intent`
@@ -1269,7 +1270,7 @@ did this.
 one tester. It buys at `ANCHOR_BUY` itself, because catalogue M66 renews on M44's anchor and,
 alone, its renewal would fall after the run and it would come out active. Beside it, **S55**
 (the user, 2026-12-12): the same buys and the same declining card, then both modules cancelled
-at `CANCELLED_SUSPENDED` (-2), after R declined them - a subscriber who chose to unsubscribe
+at `CANCELLED_SUSPENDED` (-1), after R declined them - a subscriber who chose to unsubscribe
 while suspended. It reads "Cancellation in progress" to R+33, and R's invoice stays open and is
 retried. Seeded for Lucky on Supabase `pettycashv3` (2026-12-12).
 
@@ -1277,14 +1278,14 @@ retried. Seeded for Lucky on Supabase `pettycashv3` (2026-12-12).
 
 | Name | Offset | Meaning |
 |---|---|---|
-| `ANCHOR_BUY` | -35 | M44's buys: the payer's first charge, so its anchor. Renewal R falls a calendar month later, between -7 and -4 depending on month length. |
+| `ANCHOR_BUY` | -33 | M44's buys: the payer's first charge, so its anchor. Renewal R falls a calendar month later, between -5 and -2 depending on month length (-35 until the past-due window went to 7 days, 2026-12-12). |
 | `BOUGHT` | -20 | An ordinary purchase. |
 | `RUNNING` | -16 | A trial start. It ends at +14 and the card reads "Trial Active". |
 | `LAPSED` | -50 | A trial start. It expires at -20 with no consent. |
 | `AFTER_LAPSE` | -18 | A buy or consent beside a lapsed sibling. It must come after -20, because consent is per company and would otherwise convert the sibling. |
 | `CONSENTED` | -15 | Consent on a running trial. |
 | `CANCELLED` | -15 | Access runs to max(R, +15) = +15, which is the design's "Ends in 15 days". |
-| `FAILING` | -8 | A `nominate` onto one shared declining card (`FAILING_CARD`, tagged `F:`). R declines; that card's ACTIVE rows go past due and stay SUSPENDED until R+15. Trials and cancellations keep their phase. |
+| `FAILING` | -8 | A `nominate` onto one shared declining card (`FAILING_CARD`, tagged `F:`). R declines; that card's ACTIVE rows go past due and stay SUSPENDED until R+7. Trials and cancellations keep their phase. |
 
 The run covers 52 days.
 
@@ -1355,7 +1356,7 @@ lived: `UNREACHABLE_05A` says so, and the counts are unchanged.
 - The suspended companies make `payer_is_dunning` true, which blocks handovers for this payer, and
   08-A shows the payment-failed state.
 
-**Shelf life.** About eight days. SUSPENDED lapses at R+15 (+8 to +11); trials end at +14 and
+**Shelf life.** Two to five days. SUSPENDED lapses at R+7 (+2 to +5); trials end at +14 and
 turn red from +7; cancellations end at +15. Re-run to refresh:
 `--run catalogue --as <email> --tag <tag> --payer-id <uuid> --reset --teardown --setup --replay --report`.
 
