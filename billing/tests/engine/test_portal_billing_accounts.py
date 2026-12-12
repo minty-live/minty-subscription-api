@@ -368,6 +368,16 @@ def test_the_next_bill_is_what_the_renewal_runner_would_charge_that_account(
     assert _account(result, second.id)["next_bill"]["amount_minor"] == 28000
 
 
+def _confirmed(entity, payer, code):
+    """The trial ticked to continue (since 2026-12-11 only a confirmed module converts)."""
+    from billing.services import clock, store
+
+    store.set_trial_confirmed(entity.id, code, clock.now())
+    store.record_module_consent(
+        entity.id, code, payer.id, action="activate", source="confirmed", actor_user_id=payer.id
+    )
+
+
 def test_a_trial_converting_before_the_date_is_on_the_bill_one_that_lapses_is_not(
     app, wallet, monkeypatch  # noqa: F811
 ):
@@ -388,6 +398,7 @@ def test_a_trial_converting_before_the_date_is_on_the_bill_one_that_lapses_is_no
     _module(both, payer, "PAYMENT_REQUEST", "trial", trial_end=converting)
     _nominate(both, payer, account)
     store.record_billing_consent(both.id, payer.id, "card")
+    _confirmed(both, payer, "PAYMENT_REQUEST")
 
     lapsing = _entity(None, "Lapsing Ltd")  # a trial nobody agreed to be billed for
     _module(lapsing, payer, "PETTY_CASH", "trial", trial_end=converting)
@@ -397,6 +408,7 @@ def test_a_trial_converting_before_the_date_is_on_the_bill_one_that_lapses_is_no
     _module(later, payer, "PETTY_CASH", "trial", trial_end=datetime(2026, 9, 5, tzinfo=UTC))
     _nominate(later, payer, account)
     store.record_billing_consent(later.id, payer.id, "card")
+    _confirmed(later, payer, "PETTY_CASH")
 
     assert _account(_read(payer), account.id)["next_bill"]["amount_minor"] == 40000  # the bundle
 

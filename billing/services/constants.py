@@ -35,6 +35,16 @@ AUDIT_TERMINATE = "terminate"
 # entity is subscribed to — they are about WHO PAYS for it, which is why the log carries
 # ``payer_before`` / ``payer_after`` alongside them. One row per module code, because
 # ``function_code`` is NOT NULL and the payer sits on every row of the entity.
+# Per-module trial activation (the owner, 2026-12-11): a module confirmed to continue after its
+# trial (Activate with it ticked, re-ticked, or onboarding's authorise), and what the trial-end
+# job did with it. Un-ticking is the existing "cancel". The job's rows carry no actor (system).
+AUDIT_TRIAL_CONFIRM = "trial_confirm"
+AUDIT_TRIAL_CONVERTED = "trial_converted"
+AUDIT_TRIAL_EXPIRED = "trial_expired"
+# entity_billing_consent.source for a per-module row.
+CONSENT_SOURCE_CONFIRMED = "confirmed"
+CONSENT_SOURCE_ONBOARDING = "onboarding"
+CONSENT_SOURCE_TRANSFER = "transfer"
 AUDIT_TRANSFER_OFFERED = "transfer_offered"      # 16 chars
 AUDIT_TRANSFER_ACCEPTED = "transfer_accepted"    # 17
 AUDIT_TRANSFER_DECLINED = "transfer_declined"    # 17

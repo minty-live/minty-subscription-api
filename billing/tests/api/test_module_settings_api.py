@@ -926,3 +926,71 @@ def test_renew(client, user, entity, payer_is, services):
     assert _names(services) == ["reactivate_module"]
 
 
+
+
+# --- per-module activation (the owner, 2026-12-11) --------------------------------------------
+
+
+def test_activating_confirms_only_the_ticked_running_trials(
+    client, entity, co_admin, payer_is, designate, services, monkeypatch
+):
+    from billing.api import modules
+
+    payer_is(None)
+    designate(co_admin.id)
+    monkeypatch.setattr(modules, "_running_trial_codes", lambda e: {"PETTY_CASH", "PAYMENT_REQUEST"})
+
+    response = _act(
+        client, co_admin, entity, "activate-subscription",
+        {"account": "acc_1", "codes": ["PETTY_CASH"]},
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {"ok": True, "charged": False}
+    [(_, _args, kwargs)] = [c for c in services["calls"] if c[0] == "activate_entity_billing"]
+    assert kwargs["codes"] == ["PETTY_CASH"]
+    assert "confirm_modules_checkout" not in _names(services)
+
+
+def test_activating_a_code_with_no_running_trial_is_refused_not_ignored(
+    client, entity, co_admin, payer_is, designate, services, monkeypatch
+):
+    from billing.api import modules
+
+    payer_is(None)
+    designate(co_admin.id)
+    monkeypatch.setattr(modules, "_running_trial_codes", lambda e: {"PETTY_CASH"})
+
+    response = _act(
+        client, co_admin, entity, "activate-subscription",
+        {"account": "acc_1", "codes": ["PAYMENT_REQUEST"]},
+    )
+
+    assert response.status_code == 422
+    assert "activate_entity_billing" not in _names(services)
+
+
+def test_renewing_a_cancelled_paid_module_without_confirm_answers_the_quote(
+    client, user, entity, payer_is, services
+):
+    from billing.services.checkout import ConfirmationNeeded
+
+    payer_is(user.id)
+    services["answers"]["reactivate_module"] = ConfirmationNeeded({"amount_formatted": "HKD\u00a0280.00"})
+
+    response = _act(client, user, entity, "renew", {"code": "PETTY_CASH"})
+
+    assert response.status_code == 409
+    assert response.json()["needs_confirmation"] == {"amount_formatted": "HKD\u00a0280.00"}
+    [(_, _args, kwargs)] = [c for c in services["calls"] if c[0] == "reactivate_module"]
+    assert kwargs == {"confirmed": False}
+
+
+def test_renewing_with_confirm_says_the_payer_saw_the_price(client, user, entity, payer_is, services):
+    payer_is(user.id)
+
+    response = _act(client, user, entity, "renew", {"code": "PETTY_CASH", "confirm": True})
+
+    assert response.status_code == 200
+    [(_, _args, kwargs)] = [c for c in services["calls"] if c[0] == "reactivate_module"]
+    assert kwargs == {"confirmed": True}

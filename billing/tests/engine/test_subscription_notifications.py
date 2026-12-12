@@ -21,6 +21,8 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from django.core import mail as django_mail
 
+from .conftest import stub_module_consent
+
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
@@ -1224,6 +1226,7 @@ def test_a_trial_that_will_convert_cleanly_is_not_warned_at_all(app, db_session,
                             lambda uid, entity_id=None: entity_id == _company(db_session, "e1"))
         monkeypatch.setattr(checkout.store, "has_billing_consent",
                             lambda eid, uid: True)
+        stub_module_consent(monkeypatch)
         monkeypatch.setattr(
             checkout.clock, "now", lambda: datetime(2026, 8, 17, 8, 10, tzinfo=UTC)
         )
@@ -1255,6 +1258,7 @@ def test_a_trial_blocked_only_on_consent_is_still_warned(app, db_session, monkey
         monkeypatch.setattr(checkout, "_trial_has_card", lambda uid, entity_id=None: True)
         monkeypatch.setattr(checkout.store, "has_billing_consent",
                             lambda eid, uid: False)
+        stub_module_consent(monkeypatch, confirmed=False)
         monkeypatch.setattr(
             checkout.clock, "now", lambda: datetime(2026, 8, 17, 8, 10, tzinfo=UTC)
         )
@@ -1568,6 +1572,7 @@ def test_a_card_on_another_company_does_not_count_as_this_trials_card(
         monkeypatch.setattr(checkout, "trial_payment_method", lambda cid: "pm_elsewhere")
         # ... and agreed to pay for this one, but never put it on a billing account.
         monkeypatch.setattr(checkout.store, "has_billing_consent", lambda eid, uid: True)
+        stub_module_consent(monkeypatch)
         monkeypatch.setattr(
             checkout.clock, "now", lambda: datetime(2026, 8, 17, 8, 10, tzinfo=UTC)
         )

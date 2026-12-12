@@ -262,6 +262,15 @@ def billing_authorize(request):
         return error(exc.message, exc.status)
     try:
         authorize_entity_billing(entity, request.auth_user)
+        # Card saved AND billing authorised: the step-2 modules continue after their trial
+        # (the owner, 2026-12-12). Before finalize there are no trials yet - finalize
+        # confirms them (``start_trials_for_enabled_modules``); after it, they are confirmed
+        # here. Saving a card alone (``/billing/payment-methods/confirm``) confirms nothing.
+        from billing.services.checkout import confirm_onboarding_modules
+
+        payer = sub_store.payer_for_entity(str(entity.id))
+        if payer and str(payer) == str(uid):
+            confirm_onboarding_modules(str(entity.id), payer, uid)
     except CheckoutError as exc:
         return error(exc.message, exc.status)
     except Exception:

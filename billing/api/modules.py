@@ -243,8 +243,40 @@ def _module_page(entity, user, eid: str, zone_name: str):
             # While a company has only trials: its first charge and the renewal after it,
             # which is the subscriber's own billing day when they have one (2026-12-11).
             "trial_billing": panel.trial_billing_dates(eid),
+            # "Future Subscription", worked out HERE from the rule the trial-end job and the
+            # renewal apply (the owner, 2026-12-11: what the page shows is what is billed).
+            "future": _future_subscription(module_cards),
         }
     )
+
+
+def _future_subscription(cards) -> dict:
+    """``{codes, amount, formatted_amount, currency, from}``: the modules billed going forward -
+    paid ones not cancelling, and trials that WILL convert (confirmed, consent standing, a
+    card) - priced as a set (the bundle when it is one). ``from`` is the first conversion
+    date when a trial joins it, else null (the paid cycle continues). Empty codes = nothing."""
+    from billing.services import money
+    from billing.services import store as sub_store
+
+    codes = sorted(
+        (c.get("code") or "").upper()
+        for c in cards
+        if c.get("will_convert")
+        or (
+            c.get("subscription_status") in ("active", "past_due")
+            and not c.get("cancel_at_period_end")
+            and not c.get("pending_cancel")
+        )
+    )
+    plan = sub_store.billing_plan_for_codes(codes) if codes else None
+    converting = [c.get("period_end") for c in cards if c.get("will_convert") and c.get("period_end")]
+    return {
+        "codes": codes,
+        "amount": plan.amount if plan else 0,
+        "formatted_amount": money.format_minor(plan.amount, plan.currency) if plan else None,
+        "currency": plan.currency if plan else None,
+        "from": min(converting) if converting else None,
+    }
 
 
 # --- The actions ----------------------------------------------------------------------------
@@ -258,10 +290,26 @@ def _codes(payload: dict, key: str = "codes") -> list[str]:
     return [str(c).strip().upper() for c in (payload.get(key) or []) if str(c).strip()]
 
 
+def _running_trial_codes(entity) -> set[str]:
+    """This company's never-billed trials with days left (ticked or un-ticked)."""
+    from billing.services import clock
+    from billing.services import store as sub_store
+    from billing.services.checkout import _running_trial
+
+    now = clock.now()
+    return {
+        row.function_code.upper()
+        for row in sub_store.module_rows_for_entity(str(entity.id))
+        if _running_trial(row, now)
+    }
+
+
 def _authorize_billing(request, entity, user, payload):
     """Authorise billing for this entity WITHOUT subscribing or charging - the trial banner's
     action, so the outcome is "convert at term end". Idempotent: consent is once per entity.
-    Body: ``{"payment_method"?}``; when present it is nominated for THIS company BEFORE
+    Body: ``{"payment_method"?, "codes"?}``; ``codes`` names running trials to confirm, one
+    module at a time (the owner, 2026-12-11) - a trial re-ticked or ticked later on a company
+    already activated. ``payment_method``, when present, is nominated for THIS company BEFORE
     consent is recorded (authorising a charge while the company points at a different card
     authorises one the payer was never shown). A company on NO billing account, with none
     named, answers 402 "Choose a billing account for this company." and records nothing - the
@@ -276,7 +324,7 @@ def _authorize_billing(request, entity, user, payload):
     except payment_methods.PaymentMethodError as exc:
         return error(exc.message, exc.status)
     try:
-        authorize_entity_billing(entity, user)
+        authorize_entity_billing(entity, user, codes=_codes(payload))
     except CheckoutError as exc:
         return error(exc.message, exc.status)
     except Exception:
@@ -352,9 +400,17 @@ def _activate_subscription(request, entity, user, payload):
     lapsed = bool(requested) and bool(
         consent.lapsed_trial_for_entity(str(entity.id), str(user.id)).get("mode")
     )
+    # The TICKED running trials are confirmed to continue; the unticked ones end with their
+    # trial (the owner, 2026-12-11). A code that is neither a running trial nor (on a lapsed
+    # company) one to buy back is refused, never ignored.
+    running = _running_trial_codes(entity)
+    trial_codes = [c for c in requested if c in running]
+    leftover = [c for c in requested if c not in running]
+    if leftover and not lapsed:
+        return error(f"{', '.join(leftover)} has no running trial to activate.", 422)
 
     try:
-        activate_entity_billing(entity, user)
+        activate_entity_billing(entity, user, codes=trial_codes)
     except CheckoutError as exc:
         return error(exc.message, exc.status)
     except Exception:
@@ -365,7 +421,9 @@ def _activate_subscription(request, entity, user, payload):
         return _respond({"ok": True, "charged": False})
 
     # The lapsed half, through the SAME front end the quote uses.
-    _state, codes, refused = _restart_state_and_codes(entity, user, requested)
+    if not leftover:
+        return _respond({"ok": True, "charged": False})
+    _state, codes, refused = _restart_state_and_codes(entity, user, leftover)
     if refused:
         return refused
     if not _entity_has_card(entity.id):
@@ -610,14 +668,21 @@ def _cancel(request, entity, user, payload):
 
 
 def _renew(request, entity, user, payload):
-    """Reactivate a module scheduled to cancel - in-app, no portal. Body: ``{code}``."""
-    from billing.services.checkout import CheckoutError, reactivate_module
+    """Reactivate a module scheduled to cancel - in-app, no portal. Body: ``{code, confirm?}``.
+
+    A cancelled PAID module asks again (the owner, 2026-12-11): without ``confirm: true`` it
+    answers 409 ``{"error", "needs_confirmation": <resume-preview quote>}`` and changes nothing;
+    the page shows the price and billing date and sends ``confirm``, which writes the module's
+    new 'activate' consent row. A cancelled trial resumes without it (nothing is charged)."""
+    from billing.services.checkout import CheckoutError, ConfirmationNeeded, reactivate_module
 
     code = str(payload.get("code") or "").strip()
     if not code:
         return error("code is required", 400)
     try:
-        reactivate_module(entity, user, code)
+        reactivate_module(entity, user, code, confirmed=payload.get("confirm") is True)
+    except ConfirmationNeeded as exc:
+        return _respond({"error": exc.message, "needs_confirmation": exc.quote}, status=409)
     except CheckoutError as exc:
         return error(exc.message, exc.status)
     return _respond({"ok": True})

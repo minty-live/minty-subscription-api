@@ -226,3 +226,18 @@ def factories(db):
         seed_module=seed_module, seed_modules=seed_modules, seed_plan=seed_plan, seed_plans=seed_plans,
         seed_policy=seed_policy, make_user=make_user, make_entity=make_entity,
     )
+
+
+def stub_module_consent(monkeypatch, *, confirmed=True):
+    """For the tests that stub the store by hand: the per-module consent layer (the owner,
+    2026-12-11) answers ``confirmed`` for every module and records nothing - the counterpart of
+    their ``has_billing_consent`` stubs, so they keep testing what they are about. The layer
+    itself is tested against the database in ``test_per_module_consent.py``."""
+    from billing.services import checkout, store
+
+    monkeypatch.setattr(store, "trial_confirmed", lambda row, payer_user_id=None: confirmed)
+    monkeypatch.setattr(store, "module_consent_active", lambda eid, code, payer: confirmed)
+    monkeypatch.setattr(store, "record_module_consent", lambda *a, **k: True)
+    monkeypatch.setattr(store, "set_trial_confirmed", lambda *a, **k: None)
+    monkeypatch.setattr(checkout, "_needs_confirmation", lambda eid, payer, codes: not confirmed)
+    monkeypatch.setattr(checkout, "_shown_plan", lambda eid, extra=(): None)

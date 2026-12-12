@@ -15,6 +15,8 @@ import pytest
 
 from billing.services.billing import Period, plan_code
 
+from .conftest import stub_module_consent
+
 # The price catalog is patched BY DOTTED PATH, not via an imported reference (Minty's
 # conftest re-imports project modules mid-session; kept as the module was written).
 _CATALOG = "billing.services.catalog"
@@ -474,6 +476,7 @@ def test_converting_a_trial_prices_it_against_what_the_entity_ALREADY_bills(monk
     # The card THIS company is nominated onto — what the conversion actually charges.
     monkeypatch.setattr(store, "card_for_entity", lambda eid, uid=None: "pm_1")
     monkeypatch.setattr(store, "has_billing_consent", lambda eid, user_id=None: True)
+    stub_module_consent(monkeypatch)
     monkeypatch.setattr(f"{_CATALOG}.plan_for_module", lambda code: object())
     monkeypatch.setattr(checkout, "_finish_conversion", lambda *a, **k: None)
     monkeypatch.setattr(

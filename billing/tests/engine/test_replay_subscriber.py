@@ -102,7 +102,12 @@ def test_consent_activates_billing_so_the_trial_has_a_payer(monkeypatch):
     entity = make_entity(payer, currency=currency, country=country, modules=(MODULE,))
     seed_module(MODULE, "Petty Cash")
     seed_plan(MODULE, 28000, display_name="Petty Cash")
-    store.upsert_module_row(entity.id, MODULE, phase="trial")
+    from datetime import timedelta
+
+    from billing.services import clock
+
+    end = clock.now() + timedelta(days=14)
+    store.upsert_module_row(entity.id, MODULE, phase="trial", trial_end=end, app_access_until=end)
     run = _run(payer)
     # The picker's move without Stripe: the account is the payer's card group.
     monkeypatch.setattr(
@@ -115,3 +120,31 @@ def test_consent_activates_billing_so_the_trial_has_a_payer(monkeypatch):
     assert str(store.payer_for_entity(entity.id)) == str(payer.id)
     assert str(_entity_row(entity.id).subscriber_user_id) == str(payer.id)
     assert EntityBillingConsent.objects.filter(entity_id=str(entity.id)).exists()
+    # Per module (2026-12-11): the running trial is TICKED, so it continues after its trial.
+    row = store.module_row(entity.id, MODULE)
+    assert store.trial_confirmed(row) is True
+    assert EntityBillingConsent.objects.filter(
+        entity_id=str(entity.id), function_code=MODULE, action="activate"
+    ).count() == 1
+
+
+def test_a_buy_records_the_bought_modules_own_consent():
+    """``_buy`` reaches the charge directly, so the replay writes what ``confirm_modules_checkout``
+    writes in the app: the bought module's 'activate' row - and only that module's."""
+    from minty_db.models import EntityBillingConsent
+
+    from billing.services import store
+
+    currency = seed_currency("HKD")
+    country = seed_country(currency)
+    payer = make_user("payer@test.com")
+    entity = make_entity(payer, currency=currency, country=country, modules=(MODULE,))
+    seed_plan(MODULE, 28000, display_name="Petty Cash")
+    from billing.services import clock
+
+    store.upsert_module_row(entity.id, MODULE, payer.id, phase="active", first_billed_at=clock.now())
+
+    rs._consent_to_bought(_entity_row(entity.id), _run(payer), MODULE)
+
+    [row] = EntityBillingConsent.objects.filter(entity_id=str(entity.id), function_code__isnull=False)
+    assert (row.function_code, row.action, row.amount) == (MODULE, "activate", 28000)

@@ -926,6 +926,19 @@ def _accept(
     return _finish()
 
 
+def _consent_for_new_payer(entity_id, to_user_id) -> None:
+    """One 'activate' consent row (source 'transfer') per continuing module, for the new payer."""
+    from billing.services.checkout import _continuing_codes, _shown_plan
+
+    plan = _shown_plan(entity_id)
+    for code in sorted(_continuing_codes(entity_id)):
+        store.record_module_consent(
+            entity_id, code, to_user_id,
+            action=store.CONSENT_ACTIVATE, source="transfer",
+            actor_user_id=to_user_id, plan=plan,
+        )
+
+
 def _complete(offer, *, actor_user_id, now) -> tuple[bool, str, dict | None]:
     """Move the pointer. Everything before this is reversible by doing nothing; this is
     the step that makes the handover real, and it is ONE transaction - literally, here:
@@ -953,6 +966,10 @@ def _complete(offer, *, actor_user_id, now) -> tuple[bool, str, dict | None]:
         # longer pays — and it no longer authorises anything, because consent is asked per
         # payer.
         store.record_billing_consent(entity_id, to_user_id, "transfer")
+        # Per module (the owner, 2026-12-11): the new payer's own 'activate' row for every
+        # module that continues - paid and live, or a trial confirmed to continue. A trial
+        # nobody confirmed stays unconfirmed; a cancelled module stays cancelled.
+        _consent_for_new_payer(entity_id, to_user_id)
         # The outgoing payer's CARD stops paying for it, for the same reason their consent
         # stops authorising it. Deleted rather than left, because the nomination is what
         # the charge paths resolve: leaving it would let a company that has changed hands

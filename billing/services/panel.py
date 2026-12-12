@@ -669,7 +669,7 @@ def _panel_footer(state, enabled, trial_conversions, total_fmt, fmt) -> str:
             for c in enabled
             if c.get("subscription_status") == "trialing"
             and c.get("period_end_long")
-            and not c.get("needs_card")
+            and c.get("will_convert")
         ]
         if not trial_conversions:
             footer = f"You're on a free trial — first charge {total_fmt} when the trial ends."
@@ -746,10 +746,10 @@ def _panel_trial_conversions(enabled, fmt) -> list[dict]:
             # add a card is being weighed against.
             "amount": fmt(
                 c["conversion_charge"]
-                if not c.get("needs_card")
+                if c.get("will_convert")
                 else c["amount"]
             ),
-            "will_convert": not c.get("needs_card"),
+            "will_convert": bool(c.get("will_convert")),
         }
         for c in enabled
         if c.get("subscription_status") == "trialing" and c.get("period_end_long")
@@ -862,7 +862,7 @@ def _panel_upcoming_charges(cards, enabled, summary, bundle_name, bundle_codes,
     for card in enabled:
         if (
             card.get("subscription_status") == "trialing"
-            and not card.get("needs_card")
+            and card.get("will_convert")
             and card.get("period_end")
         ):
             converting_by_day.setdefault(card["period_end"], []).append(card)
@@ -964,7 +964,7 @@ def _panel_next_invoice(cards, enabled, bundle_codes, bundle_amount, fmt) -> dic
         c
         for c in enabled
         if c.get("subscription_status") == "trialing"
-        and not c.get("needs_card")
+        and c.get("will_convert")
         and c.get("period_end")
         and next_invoice_at is not None
         and c["period_end"] <= next_invoice_at

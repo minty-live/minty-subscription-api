@@ -21,6 +21,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from .conftest import stub_module_consent
 from .fakes import fake_model
 
 # The price catalog is patched BY DOTTED PATH, not via an imported reference (Minty's
@@ -114,7 +115,11 @@ def _setup(monkeypatch, *, existing_row=None, now=None, anchor=None, paid=True):
     # Default these tests to a CONSENTED entity so they keep testing what they're about
     # (conversion mechanics). The consent gate itself is covered separately.
     monkeypatch.setattr(store, "has_billing_consent", lambda eid, user_id=None: True)
+    stub_module_consent(monkeypatch)
     monkeypatch.setattr(store, "record_billing_consent", lambda eid, uid, source: None)
+    # Conversions and expiries are audited (2026-12-11); collected, not written.
+    calls["audit"] = []
+    monkeypatch.setattr(store, "record_action", lambda **kw: calls["audit"].append(kw))
     monkeypatch.setattr(store, "customer_id_for_user", lambda uid: "cus_1")
     monkeypatch.setattr(checkout, "trial_payment_method", lambda cid: "pm_1")
     # The card this company is nominated onto. Present by default: these tests are about
@@ -587,6 +592,7 @@ def test_due_trial_expires_when_the_entity_never_consented_to_billing(monkeypatc
 
     monkeypatch.setattr(store, "due_trials", lambda now, limit=None: [_Row()])
     monkeypatch.setattr(store, "has_billing_consent", lambda eid, user_id=None: False)  # never authorised
+    stub_module_consent(monkeypatch, confirmed=False)
 
     def _boom(*a, **k):
         raise AssertionError("must not bill an entity the payer never authorised")

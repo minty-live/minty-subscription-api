@@ -155,6 +155,7 @@ def get_module_cards(entity_id: str) -> list[dict]:
             and granted
         )
         app_trial = app_trial_running or app_trial_cancelled
+        trial_is_confirmed = bool(app_trial_running and _trial_confirmed_or_not(row, sub_store))
 
         # Whether the request gate would let this entity into the module right now.
         # Normally implied by ``granted`` — access only projects the row — but the two
@@ -374,6 +375,12 @@ def get_module_cards(entity_id: str) -> list[dict]:
                 # module: no money changed hands, so the copy is "will not convert"
                 # rather than "you paid for these days", and resuming it costs nothing.
                 "trial_cancelled": app_trial_cancelled,
+                # Per module (the owner, 2026-12-11): a running trial continues after its end
+                # only when THIS module was confirmed - ticked and activated - and its consent
+                # stands. ``will_convert`` adds the company's card and consent, and is what the
+                # trial-end job will do; the panel, forecasts and summary read it.
+                "trial_confirmed": trial_is_confirmed,
+                "will_convert": bool(app_trial_running and will_convert and trial_is_confirmed),
                 "formatted_period_end": formatted_period_end,
                 # Compact / long variants for the redesigned card + panel: "19 Aug"
                 # for the trial pill, "19 Aug 2026" for the "valid until" line.
@@ -491,7 +498,7 @@ def _forecast_conversion_charges(entity_id, payer_id, billed_now, cards) -> dict
             c
             for c in cards
             if c.get("subscription_status") == "trialing"
-            and not c.get("needs_card")
+            and c.get("will_convert")
             and not c.get("pending_cancel")
             and c.get("period_end")
         ),
@@ -721,6 +728,19 @@ def _told_of_failure(entity_id, now) -> bool:
     from billing.services import dunning
 
     return dunning.told_of_failure(entity_id, now)
+
+
+def _trial_confirmed_or_not(row, sub_store) -> bool:
+    """``store.trial_confirmed`` for a card; a failed read answers False (and is logged): this
+    flag says a charge WILL happen, so the safe wrong answer is "it won't"."""
+    try:
+        return sub_store.trial_confirmed(row)
+    except Exception:
+        logger.exception(
+            "modules: could not read whether {}'s {} trial is confirmed",
+            getattr(row, "entity_id", None), getattr(row, "function_code", None),
+        )
+        return False
 
 
 def _billing_consent_or_assume(entity_id, sub_store) -> bool:

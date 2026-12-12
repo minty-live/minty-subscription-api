@@ -23,6 +23,8 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from .conftest import stub_module_consent
+
 _CATALOG = "billing.services.catalog"
 
 # Anchor and "now" pinned: the extension is a proration off the period containing
@@ -96,6 +98,7 @@ def _setup(monkeypatch, *, row, siblings=None, paid_through=_PAID_THROUGH):
     monkeypatch.setattr(
         store, "record_action", lambda **kw: calls["audit"].append(kw)
     )
+    stub_module_consent(monkeypatch)
     monkeypatch.setattr(
         checkout, "_set_module_access",
         lambda eid, code, enabled: calls["access"].append((eid, code, enabled)),

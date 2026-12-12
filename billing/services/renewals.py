@@ -142,6 +142,18 @@ def _trial_converts(entity_id, payer_user_id) -> bool:
         return False
 
 
+def _row_confirmed(row, payer_user_id) -> bool:
+    """``store.trial_confirmed`` for the forecast; a failed read leaves the trial out (logged)."""
+    try:
+        return store.trial_confirmed(row, payer_user_id)
+    except Exception:
+        logger.exception(
+            "renewal forecast: could not tell whether {}'s {} trial is confirmed",
+            row.entity_id, row.function_code,
+        )
+        return False
+
+
 def billable_codes_by_entity(
     user_id, period: Period | None = None, *, group_id=None, converting_by=None
 ) -> dict[str, set[str]]:
@@ -197,6 +209,9 @@ def billable_codes_by_entity(
             if entity_key not in converts:
                 converts[entity_key] = _trial_converts(entity_key, user_id)
             if not converts[entity_key]:
+                continue
+            # Per module (the owner, 2026-12-11): only a confirmed trial converts.
+            if not _row_confirmed(row, user_id):
                 continue
         entity_id = str(row.entity_id)
         if entity_id in already:

@@ -48,6 +48,8 @@ def _card(code, name, *, status=None, end=None, needs_card=False,
         "subscription_status": status,
         "pending_cancel": pending_cancel,
         "needs_card": needs_card,
+        # Per module since 2026-12-11: what converts is ``will_convert``, not "has a card".
+        "will_convert": not needs_card,
         "period_end": end,
         "period_end_long": end.strftime("%d %b %Y") if end else None,
         "period_end_short": end.strftime("%d %b") if end else None,

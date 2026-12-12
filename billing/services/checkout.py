@@ -25,7 +25,12 @@ from billing.services.catalog import PlanView
 from billing.services.constants import (
     AUDIT_CANCEL,
     AUDIT_TERMINATE,
+    AUDIT_TRIAL_CONFIRM,
+    AUDIT_TRIAL_CONVERTED,
+    AUDIT_TRIAL_EXPIRED,
     AUDIT_UNCANCEL,
+    CONSENT_SOURCE_CONFIRMED,
+    CONSENT_SOURCE_ONBOARDING,
     EXT_INVOICED,
     EXT_PENDING,
     OUTCOME_SUCCEEDED,
@@ -85,7 +90,9 @@ TRIAL_NOT_CONFIRMED = (
 
 
 def _refuse_unconfirmed_trial(row) -> None:
-    """409 for a never-billed trial row with no subscriber - before anything is written."""
+    """409 for a never-billed trial row with no subscriber - before anything is written. The
+    owner's rule (2026-11-10: only a confirmed trial can be unticked), not a database limit: the
+    audit log takes a row with no payer since minty-db v0.29."""
     if row is not None and row.first_billed_at is None and row.payer_user_id is None:
         raise CheckoutError(TRIAL_NOT_CONFIRMED, status=409)
 
@@ -112,6 +119,169 @@ class ChargeDeferred(Exception):
     own key - rather than one the card refused. Nothing is known about whether the customer
     can pay, so the trial is not expired: it keeps running and the next pass tries again
     (the user's rule, 2026-09-30), for as long as the past-due grace would have lasted."""
+
+
+
+# --- Per-module confirmation (the owner, 2026-12-11) ---------------------------------------
+#
+# A trial continues after its end only when THAT module was confirmed (``confirmed_at``) and its
+# consent stands (``store.module_consent_active``); every other trial expires. Each confirm,
+# un-tick, re-tick, purchase and cancel appends a consent row for the one module, with the plan
+# and price the screen showed - the whole set billed after the change.
+
+
+def _continuing_codes(entity_id) -> set[str]:
+    """The modules this company will be billed for going forward: paid and live, or a trial
+    confirmed to continue. What "Future Subscription" names."""
+    out: set[str] = set()
+    for row in store.module_rows_for_entity(entity_id):
+        code = row.function_code.upper()
+        if row.first_billed_at is not None and row.phase in (PHASE_ACTIVE, PHASE_PAST_DUE):
+            out.add(code)
+        elif (
+            row.phase == PHASE_TRIAL
+            and row.first_billed_at is None
+            and getattr(row, "confirmed_at", None) is not None
+        ):
+            out.add(code)
+    return out
+
+
+def _shown_plan(entity_id, extra=()):
+    """The plan of the set billed after a change (the bundle when both modules stay), or None
+    when nothing continues."""
+    codes = _continuing_codes(entity_id) | {str(c).upper() for c in extra}
+    return store.billing_plan_for_codes(sorted(codes)) if codes else None
+
+
+def _live_consented_codes(entity_id, payer_user_id) -> set[str]:
+    """Modules whose consent stands AND that are live (a running trial or a paid module). A
+    module that is not live asks again, whatever its last consent row says (the owner,
+    2026-12-12) - a trial that expired on a declined card still reads 'activate'."""
+    if not payer_user_id:
+        return set()
+    live = {
+        row.function_code.upper()
+        for row in store.module_rows_for_entity(entity_id)
+        if row.phase in (PHASE_TRIAL, PHASE_ACTIVE, PHASE_PAST_DUE)
+    }
+    return live & store.consented_codes(entity_id, payer_user_id)
+
+
+def _needs_confirmation(entity_id, payer_user_id, codes) -> bool:
+    """Whether buying / re-activating ``codes`` must first show the price and billing date: any
+    of them without a live module whose consent stands for this payer."""
+    live = _live_consented_codes(entity_id, payer_user_id)
+    return any(str(c).upper() not in live for c in codes)
+
+
+def _running_trial(row, now) -> bool:
+    """A never-billed trial with days left, ticked or un-ticked."""
+    return bool(
+        row is not None
+        and row.first_billed_at is None
+        and row.phase in (PHASE_TRIAL, PHASE_SCHEDULED_CANCEL)
+        and row.trial_end is not None
+        and row.trial_end > now
+    )
+
+
+def confirm_trial_modules(entity_id, payer_user_id, codes, *, actor_user_id, source) -> list[str]:
+    """Confirm running trials to continue after their end, ONE MODULE AT A TIME: ``confirmed_at``,
+    an 'activate' consent row and a ``trial_confirm`` audit row each. Un-ticked trials (still
+    running) are re-ticked. The others in the company are untouched.
+
+    422 when a code is not a running trial of this company. Returns the codes that changed (a
+    module already confirmed with its consent standing changes nothing)."""
+    wanted = sorted({str(c).strip().upper() for c in (codes or []) if str(c).strip()})
+    if not wanted:
+        return []
+    if not payer_user_id:
+        raise CheckoutError("This company has no subscriber to confirm billing for.", status=409)
+    now = clock.now()
+    rows = {r.function_code.upper(): r for r in store.module_rows_for_entity(entity_id)}
+    refused = [code for code in wanted if not _running_trial(rows.get(code), now)]
+    if refused:
+        raise CheckoutError(
+            f"{', '.join(refused)} has no running trial to confirm.", status=422
+        )
+
+    flagged = []
+    for code in wanted:
+        row = rows[code]
+        if row.phase == PHASE_SCHEDULED_CANCEL:
+            store.upsert_module_row(
+                entity_id, code, row.payer_user_id, phase=PHASE_TRIAL, app_access_until=row.trial_end
+            )
+            _set_module_access(entity_id, code, True)
+        if getattr(row, "confirmed_at", None) is None or row.phase == PHASE_SCHEDULED_CANCEL:
+            store.set_trial_confirmed(entity_id, code, now)
+            flagged.append(code)
+
+    plan = _shown_plan(entity_id)
+    changed = []
+    for code in wanted:
+        row = rows[code]
+        wrote = store.record_module_consent(
+            entity_id, code, payer_user_id,
+            action=store.CONSENT_ACTIVATE, source=source,
+            actor_user_id=actor_user_id, plan=plan,
+        )
+        if code in flagged or wrote:
+            changed.append(code)
+            store.record_action(
+                entity_id=entity_id,
+                function_code=code,
+                payer_user_id=payer_user_id,
+                actor_user_id=actor_user_id,
+                action=AUDIT_TRIAL_CONFIRM,
+                outcome=OUTCOME_SUCCEEDED,
+                phase_before=row.phase,
+                phase_after=PHASE_TRIAL,
+                app_access_until=row.trial_end,
+                note=f"trial confirmed ({source}); continues after its trial end",
+            )
+    if changed:
+        logger.info(
+            "checkout: entity {} confirmed {} to continue after the trial ({})",
+            entity_id, ",".join(changed), source,
+        )
+    return changed
+
+
+def _withdraw_module_consent(entity_id, code, payer_user_id, actor_user_id) -> None:
+    """Un-tick / cancel: the trial's flag goes, and a 'cancel' consent row is appended."""
+    store.set_trial_confirmed(entity_id, code, None)
+    if payer_user_id:
+        store.record_module_consent(
+            entity_id, code, payer_user_id,
+            action=store.CONSENT_CANCEL, source=CONSENT_SOURCE_CONFIRMED,
+            actor_user_id=actor_user_id, plan=_shown_plan(entity_id),
+        )
+
+
+def confirm_onboarding_modules(entity_id, payer_user_id, actor_user_id) -> list[str]:
+    """Onboarding's rule (the owner, 2026-12-12): once a card is saved AND billing authorised,
+    the modules picked at step 2 (enabled in the module map) are confirmed - only those whose
+    trial has started and is running. Saving a card alone confirms nothing."""
+    from billing.services.entity_modules import get_enabled_modules_for_entities
+
+    enabled = {
+        str(c).upper()
+        for c in get_enabled_modules_for_entities([entity_id]).get(entity_id, set())
+    }
+    now = clock.now()
+    codes = [
+        row.function_code.upper()
+        for row in store.module_rows_for_entity(entity_id)
+        if row.function_code.upper() in enabled
+        and row.phase == PHASE_TRIAL
+        and _running_trial(row, now)
+    ]
+    return confirm_trial_modules(
+        entity_id, payer_user_id, codes,
+        actor_user_id=actor_user_id, source=CONSENT_SOURCE_ONBOARDING,
+    )
 
 
 def _has_active_subscription(entity_id, function_code: str) -> bool:
@@ -419,6 +589,8 @@ def start_modules_checkout(
     entity,
     user,
     requested_codes: list[str] | None = None,
+    *,
+    confirmed: bool = False,
 ):
     """Subscribe an entity to one or more modules — ONE paid subscription per module.
 
@@ -469,7 +641,11 @@ def start_modules_checkout(
         )
         raise CheckoutError("Choose a card before subscribing.", status=402)
 
-    if not store.has_billing_consent(entity.id, user_id):
+    # PER MODULE (the owner, 2026-12-11/12): company consent never skips this, and a module
+    # that is not live always asks - so a purchase is charged only through
+    # ``confirm_modules_checkout``, which writes each module's 'activate' row first.
+    wanted = {p.function_code.upper() for p in plans}
+    if not confirmed and _needs_confirmation(entity.id, user_id, wanted):
         # Charge NOTHING. The caller shows "you'll be billed X on card ending Y" and
         # calls confirm_modules_checkout if the payer accepts.
         return {"needs_confirmation": _billing_confirmation(entity, plans, payment_method)}
@@ -501,11 +677,13 @@ def _billing_confirmation(entity, plans: list[PlanView], payment_method: str) ->
         "formatted_amount": money.format_minor(plan.amount, plan.currency_code),
         "currency": plan.currency_code,
         "interval": plan.billing_interval,
+        # Charged on confirming: a purchase starts (or joins) the cycle today.
+        "billing_date": clock.now().date().isoformat(),
         "card": payment_method_display(payment_method),
     }
 
 
-def authorize_entity_billing(entity, user) -> dict:
+def authorize_entity_billing(entity, user, codes=None) -> dict:
     """Record consent to bill this entity WITHOUT subscribing or charging anything.
 
     For a module still inside its app-level trial. The trial has paid time left, so the
@@ -527,11 +705,22 @@ def authorize_entity_billing(entity, user) -> dict:
     user_id = getattr(user, "id", None)
     if store.billing_group_for_entity(entity.id, user_id) is None:
         raise CheckoutError(NO_ACCOUNT_FOR_COMPANY, status=402)
-    store.record_billing_consent(entity.id, user_id, "confirmed")
+    with transaction.atomic():
+        # The company row says who agreed to pay (it authorises no charge since v0.29); the
+        # modules named are confirmed one by one.
+        store.record_billing_consent(entity.id, user_id, "confirmed")
+        if codes:
+            payer = store.payer_for_entity(entity.id)
+            if payer and str(payer) != str(user_id):
+                raise CheckoutError(SOMEONE_ELSE_ACTIVATED, status=409)
+            confirm_trial_modules(
+                entity.id, payer or user_id, codes,
+                actor_user_id=user_id, source=CONSENT_SOURCE_CONFIRMED,
+            )
     return {"ok": True}
 
 
-def activate_entity_billing(entity, user) -> dict:
+def activate_entity_billing(entity, user, codes=None) -> dict:
     """Confirm a started trial: the company gets a SUBSCRIBER, an account and consent.
 
     The in-app twin of onboarding's ``/billing/authorize``, and the only other act that
@@ -568,6 +757,11 @@ def activate_entity_billing(entity, user) -> dict:
         if store.billing_group_for_entity(entity.id, payer) is None:
             raise CheckoutError(NO_ACCOUNT_FOR_COMPANY, status=402)
         store.record_billing_consent(entity.id, payer, "confirmed")
+        # Only the TICKED running trials continue (the owner, 2026-12-11); the others end
+        # with their trial.
+        confirm_trial_modules(
+            entity.id, payer, codes or [], actor_user_id=user_id, source=CONSENT_SOURCE_CONFIRMED
+        )
 
     logger.info("checkout: entity {} activated; subscriber is {}", entity.id, payer)
     return {"ok": True, "payer_user_id": payer}
@@ -590,10 +784,21 @@ def confirm_modules_checkout(
     before subscribing." if no card is nominated for the company by then.
     """
     user_id = getattr(user, "id", None)
+    # Validated (and resolved to plans) before any consent is written: the codes come from
+    # the client.
+    plans = _resolve_checkout_plans(entity.id, requested_codes)
+    codes = [p.function_code.upper() for p in plans]
     # The company's billing account was chosen before this call (the picker's move, or
     # ``payment_method`` on the route); ``start_modules_checkout`` refuses 402 without one.
     store.record_billing_consent(entity.id, user_id, "confirmed")
-    return start_modules_checkout(entity, user, requested_codes)
+    shown = _shown_plan(entity.id, extra=codes)
+    for code in codes:
+        store.record_module_consent(
+            entity.id, code, user_id,
+            action=store.CONSENT_ACTIVATE, source=CONSENT_SOURCE_CONFIRMED,
+            actor_user_id=user_id, plan=shown,
+        )
+    return start_modules_checkout(entity, user, requested_codes, confirmed=True)
 
 
 def _named_account(user_id):
@@ -1043,7 +1248,9 @@ def notify_trials_ending(days_before: int = 7, limit: int | None = None) -> dict
                 # THIS company's card - the only one the conversion charges
                 # (``store.card_for_entity``), not any card the payer has saved.
                 "needs_card": not _trial_has_card(payer, entity_id),
-                "needs_consent": not store.has_billing_consent(entity_id, payer),
+                # Per module (the owner, 2026-12-11): any trial here not confirmed to
+                # continue will end.
+                "needs_consent": not all(store.trial_confirmed(r, payer) for r in rows),
             }
             if not (context["needs_card"] or context["needs_consent"]):
                 # Card saved and this company authorised, so the trial converts on its
@@ -1166,6 +1373,16 @@ def _convert_due_trials(entity_id, rows) -> tuple[list, list]:
     # card and consent still doesn't get billed for one they cancelled.
     doomed = [row for row in rows if row.phase == PHASE_SCHEDULED_CANCEL]
     candidates = [row for row in rows if row.phase != PHASE_SCHEDULED_CANCEL]
+    # PER MODULE (the owner, 2026-12-11): only a trial confirmed to continue - ticked and
+    # activated, its consent standing for its payer - converts. The rest end with the trial.
+    unconfirmed = [row for row in candidates if not store.trial_confirmed(row)]
+    if unconfirmed:
+        logger.info(
+            "trial: entity {} - {} not confirmed to continue; expiring rather than charging",
+            entity_id, ",".join(sorted(row.function_code for row in unconfirmed)),
+        )
+        doomed.extend(unconfirmed)
+        candidates = [row for row in candidates if row not in unconfirmed]
     if not candidates:
         return [], doomed
 
@@ -1203,17 +1420,9 @@ def _convert_due_trials(entity_id, rows) -> tuple[list, list]:
     # was saved for a different entity. Expire instead; the settings page nudges for
     # consent while the trial is still running (see modules.get_module_cards).
     #
-    # Asked about THIS payer, read off the row above. On an entity whose subscription
-    # was handed over, the previous payer's consent says nothing about this card — and
-    # this is the job that would otherwise charge it unattended.
-    if not store.has_billing_consent(entity_id, payer_user_id):
-        logger.info(
-            "trial: entity {} has a card but no billing consent; expiring {} rather "
-            "than charging",
-            entity_id,
-            ",".join(sorted(row.function_code for row in candidates)),
-        )
-        return [], rows
+    # Asked about THIS payer, per module: ``store.trial_confirmed`` above reads the module's
+    # latest consent row and refuses one naming anybody else, so on an entity whose
+    # subscription was handed over the previous payer's consent says nothing about this card.
 
     billable = [
         row
@@ -1971,6 +2180,18 @@ def _finish_conversion(entity_id, billable) -> None:
         store.upsert_module_row(
             entity_id, row.function_code, row.payer_user_id, **fields
         )
+        if row.payer_user_id:
+            store.record_action(
+                entity_id=entity_id,
+                function_code=row.function_code,
+                payer_user_id=row.payer_user_id,
+                actor_user_id=None,  # the trial-end job
+                action=AUDIT_TRIAL_CONVERTED,
+                outcome=OUTCOME_SUCCEEDED,
+                phase_before=row.phase,
+                phase_after=PHASE_ACTIVE,
+                note="trial ended; converted to a paid subscription",
+            )
 
 
 def _bill_reinstatement_in_house(entity, user, code: str, row) -> None:
@@ -2121,8 +2342,11 @@ def _grant_purchased_modules(entity_id, payer_user_id, codes) -> None:
         _set_module_access(entity_id, code, True)
 
 
-def _expire_due_trial(row) -> None:
-    """End a trial that had nothing to bill: mark it expired and revoke access."""
+def _expire_due_trial(row, *, audit: bool = True) -> None:
+    """End a trial that had nothing to bill: mark it expired and revoke access.
+
+    ``audit`` writes the ``trial_expired`` row (actor NULL: the system) - for a trial nobody
+    activated too, with no payer (the column may be NULL since minty-db v0.29)."""
     store.upsert_module_row(
         row.entity_id,
         row.function_code,
@@ -2131,6 +2355,23 @@ def _expire_due_trial(row) -> None:
         app_access_until=None,
     )
     _set_module_access(row.entity_id, row.function_code, False)
+    if not audit:
+        return
+    store.record_action(
+        entity_id=row.entity_id,
+        function_code=row.function_code,
+        payer_user_id=row.payer_user_id,
+        actor_user_id=None,
+        action=AUDIT_TRIAL_EXPIRED,
+        outcome=OUTCOME_SUCCEEDED,
+        phase_before=row.phase,
+        phase_after=PHASE_EXPIRED,
+        note=(
+            "trial ended without continuing; no charge, access closed"
+            if row.payer_user_id
+            else "trial ended with no subscriber; no charge, access closed"
+        ),
+    )
 
 
 def terminate_lapsed_module(row) -> bool:
@@ -2659,6 +2900,10 @@ def _cancel_module_in_house(entity, user, code: str, row, reason=None) -> dict:
         cancel_reason=reason,
         note="cancelled in-house; extension recorded for the next invoice",
     )
+    # Buying or re-activating it later asks again (the owner, 2026-12-11).
+    _withdraw_module_consent(
+        entity.id, code, payer_user_id, getattr(user, "id", None)
+    )
     return {
         "access_end": access_end,
         "extension_state": EXT_PENDING if amount > 0 else None,
@@ -2725,7 +2970,8 @@ def cancel_module(entity, user, function_code: str, reason=None) -> dict:
         if access_end is None or access_end <= now:
             # Nothing left to keep — an overdue trial the end-job hasn't swept yet.
             # Expiring it now is the same outcome, just sooner.
-            _expire_due_trial(row)
+            _expire_due_trial(row, audit=False)  # the 'cancel' row below records it
+            _withdraw_module_consent(entity.id, code, row.payer_user_id, user_id)
             store.record_action(
                 entity_id=entity.id,
                 function_code=code,
@@ -2748,6 +2994,7 @@ def cancel_module(entity, user, function_code: str, reason=None) -> dict:
             phase=PHASE_SCHEDULED_CANCEL,
             app_access_until=access_end,
         )
+        _withdraw_module_consent(entity.id, code, row.payer_user_id, user_id)
         store.record_action(
             entity_id=entity.id,
             function_code=code,
@@ -2846,7 +3093,8 @@ def preview_subscribe_modules(entity, user, codes) -> dict:
         # is shared, so the first charge on a company is authorised explicitly. The card
         # is named in that case for the same reason ``_billing_confirmation`` names it:
         # authorising a charge without saying which card it lands on is half a disclosure.
-        "needs_consent": not store.has_billing_consent(entity.id, payer_user_id),
+        # Per module, and a module that is not live always asks (the owner, 2026-12-12).
+        "needs_consent": _needs_confirmation(entity.id, payer_user_id, wanted),
         "card": _preview_card_display(payer_user_id, entity.id),
     }
 
@@ -3219,7 +3467,16 @@ def _reactivate_module_in_house(entity, user, code: str, row) -> None:
     )
 
 
-def reactivate_module(entity, user, function_code: str) -> None:
+class ConfirmationNeeded(CheckoutError):
+    """A paid module's re-activation needs the payer to see price and billing date first.
+    ``quote`` is ``preview_reinstate_modules``' answer, for the dialog."""
+
+    def __init__(self, quote: dict):
+        super().__init__("Confirm the price and billing date first.", status=409)
+        self.quote = quote
+
+
+def reactivate_module(entity, user, function_code: str, *, confirmed: bool = False) -> None:
     """Undo a scheduled cancellation for ONE module.
 
     Puts the module back on the entity's line (swapping 280 -> 400 as it rejoins the
@@ -3259,9 +3516,25 @@ def reactivate_module(entity, user, function_code: str) -> None:
     if row.first_billed_at is None:
         _refuse_unconfirmed_trial(row)
         _reactivate_trial(entity, user, code, row)
+        # Re-ticked: it continues after the trial again (the 'uncancel' row records it).
+        store.set_trial_confirmed(entity.id, code, clock.now())
+        store.record_module_consent(
+            entity.id, code, row.payer_user_id,
+            action=store.CONSENT_ACTIVATE, source=CONSENT_SOURCE_CONFIRMED,
+            actor_user_id=getattr(user, "id", None), plan=_shown_plan(entity.id),
+        )
         return
 
+    # A PAID module cancelled: its consent was withdrawn, so re-activating it shows the price
+    # and billing date again (the owner, 2026-12-11) unless the caller says the payer saw them.
+    if not confirmed and _needs_confirmation(entity.id, row.payer_user_id, [code]):
+        raise ConfirmationNeeded(preview_reinstate_modules(entity, user, [code]))
     _reactivate_module_in_house(entity, user, code, row)
+    store.record_module_consent(
+        entity.id, code, row.payer_user_id,
+        action=store.CONSENT_ACTIVATE, source=CONSENT_SOURCE_CONFIRMED,
+        actor_user_id=getattr(user, "id", None), plan=_shown_plan(entity.id),
+    )
 
 
 def start_trials_for_enabled_modules(entity, user) -> list:
@@ -3310,4 +3583,7 @@ def start_trials_for_enabled_modules(entity, user) -> list:
                 "checkout: entity {} was confirmed in the wizard; subscriber is {}",
                 entity.id, confirmed,
             )
+            # Card saved and billing authorised in the wizard: the step-2 modules continue
+            # after their trial (the owner, 2026-12-12).
+            confirm_onboarding_modules(entity.id, confirmed, confirmed)
     return created

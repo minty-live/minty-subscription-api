@@ -349,7 +349,13 @@ def has_billing_consent(entity_id, user_id=None) -> bool:
     """
     if not entity_id:
         return False
-    query = EntityBillingConsent.objects.filter(entity_id=str(entity_id))
+    # The COMPANY rows only (function_code NULL): "this payer agreed to pay for this company".
+    # Since v0.29 (the owner, 2026-12-11) they decide who the payer is and nothing else - a
+    # charge, a conversion and the skipped confirmation are per module
+    # (``module_consent_active``).
+    query = EntityBillingConsent.objects.filter(
+        entity_id=str(entity_id), function_code__isnull=True
+    )
     if user_id is None:
         logger.warning(
             "consent: asked whether entity {} has consent without naming a payer; "
@@ -387,6 +393,120 @@ def record_billing_consent(entity_id, user_id, source: str) -> None:
         user_id=str(user_id),
         source=source,
     ).save(force_insert=True)
+
+
+# --- Per-module consent (append-only; the owner, 2026-12-11) ------------------
+#
+# Every activate / cancel / re-activate of a module is a NEW entity_billing_consent row for that
+# one module, never updated or deleted. A module's consent is its LATEST row: it counts only when
+# that row is 'activate' AND names the current payer (an old payer's 'activate' authorises nothing
+# on a new payer's card). The company rows (function_code NULL) are history and payer choice only.
+
+CONSENT_ACTIVATE = "activate"
+CONSENT_CANCEL = "cancel"
+
+
+def _latest_module_consents(entity_id) -> dict:
+    """``{CODE: latest per-module consent row}`` for one company."""
+    latest: dict = {}
+    rows = EntityBillingConsent.objects.filter(
+        entity_id=str(entity_id), function_code__isnull=False
+    ).order_by("created_at", "id")
+    for row in rows:
+        latest[str(row.function_code).upper()] = row
+    return latest
+
+
+def module_consent_active(entity_id, function_code, payer_user_id) -> bool:
+    """Whether ``payer_user_id``'s consent to be billed for this ONE module stands now."""
+    if not entity_id or not function_code or not payer_user_id:
+        return False
+    row = _latest_module_consents(entity_id).get(str(function_code).upper())
+    return (
+        row is not None
+        and row.action == CONSENT_ACTIVATE
+        and str(row.user_id) == str(payer_user_id)
+    )
+
+
+def consented_codes(entity_id, payer_user_id) -> set[str]:
+    """The modules of this company whose consent stands for ``payer_user_id``."""
+    if not entity_id or not payer_user_id:
+        return set()
+    return {
+        code
+        for code, row in _latest_module_consents(entity_id).items()
+        if row.action == CONSENT_ACTIVATE and str(row.user_id) == str(payer_user_id)
+    }
+
+
+def record_module_consent(
+    entity_id,
+    function_code,
+    payer_user_id,
+    *,
+    action: str,
+    source: str,
+    actor_user_id=None,
+    plan=None,
+    amount: int | None = None,
+    currency: str | None = None,
+) -> bool:
+    """Append one consent row for one module. Returns False (and writes nothing) when the
+    latest row already says the same thing for the same payer - a double-click or a refreshed
+    page is not a new decision. Never updates or deletes a row.
+
+    ``plan``/``amount``/``currency`` are what the confirmation showed - the server's own quote,
+    never the client's numbers. ``source``: 'confirmed' (in-app), 'onboarding', 'transfer'."""
+    if action not in (CONSENT_ACTIVATE, CONSENT_CANCEL):
+        raise ValueError(f"consent action must be activate or cancel, not {action!r}")
+    if not entity_id or not function_code or not payer_user_id:
+        raise ValueError("a module consent needs a company, a module and a payer")
+    code = str(function_code).upper()
+    latest = _latest_module_consents(entity_id).get(code)
+    if (
+        latest is not None
+        and latest.action == action
+        and str(latest.user_id) == str(payer_user_id)
+    ):
+        return False
+    # Stamped here, never left to the database: ``now()`` is the TRANSACTION's start, so two rows
+    # written in one transaction would tie and "the latest row" would be a coin toss. Always
+    # after the module's previous row, so the order is the order they were written.
+    created = datetime.now(UTC)
+    if latest is not None and latest.created_at >= created:
+        created = latest.created_at + timedelta(microseconds=1)
+    EntityBillingConsent(
+        id=_uuid(),
+        entity_id=str(entity_id),
+        user_id=str(payer_user_id),
+        source=source,
+        created_at=created,
+        function_code=code,
+        action=action,
+        actor_user_id=str(actor_user_id) if actor_user_id else None,
+        plan_id=str(plan.id) if plan is not None else None,
+        amount=amount if amount is not None else (plan.amount if plan is not None else None),
+        currency=currency or (plan.currency if plan is not None else None),
+    ).save(force_insert=True)
+    return True
+
+
+def trial_confirmed(row, payer_user_id=None) -> bool:
+    """Whether this trial row will continue after its trial: confirmed (``confirmed_at``) and its
+    module's consent standing for the payer. The ONE rule the trial-end job, the forecasts and
+    the page all read (the owner, 2026-12-11: what the page shows is what is billed)."""
+    if row is None or getattr(row, "confirmed_at", None) is None:
+        return False
+    payer = payer_user_id or getattr(row, "payer_user_id", None)
+    return module_consent_active(row.entity_id, row.function_code, payer)
+
+
+def set_trial_confirmed(entity_id, function_code, confirmed_at) -> None:
+    """Write ``entity_module_subscription.confirmed_at`` for one module (None = unconfirmed)."""
+    EntityModuleSubscription.objects.filter(
+        entity_id=str(entity_id), function_code=str(function_code).upper()
+    ).update(confirmed_at=confirmed_at, updated_at=Now())
 
 
 def billing_plan_for_codes(codes) -> BillingPlan | None:
@@ -1903,7 +2023,8 @@ def record_action(
         id=_uuid(),
         entity_id=str(entity_id),
         function_code=str(function_code).upper(),
-        payer_user_id=str(payer_user_id),
+        # NULL for a trial nobody activated (its expiry is audited too; minty-db v0.29).
+        payer_user_id=str(payer_user_id) if payer_user_id else None,
         actor_user_id=str(actor_user_id) if actor_user_id else None,
         payer_before=str(payer_before) if payer_before else None,
         payer_after=str(payer_after) if payer_after else None,

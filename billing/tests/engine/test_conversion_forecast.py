@@ -53,6 +53,8 @@ def _card(code, *, at=_CONVERTS_AT, needs_card=False, pending_cancel=False,
         "code": code,
         "subscription_status": status,
         "needs_card": needs_card,
+        # Per module since 2026-12-11: what converts is ``will_convert``, not "has a card".
+        "will_convert": not needs_card,
         "pending_cancel": pending_cancel,
         "period_end": at,
     }

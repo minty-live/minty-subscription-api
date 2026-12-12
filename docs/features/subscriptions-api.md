@@ -203,6 +203,46 @@ decline; 409 "This module is already being restored. Refresh the page in a momen
 another press's charge is in flight, and 503 "We couldn't reach the payment provider. Nothing
 was charged - please try again shortly." when the processor failed (both 2026-09-30, §6).
 
+**Per-module trial activation and consent history (the owner, 2026-12-11/12; minty-db v0.29).**
+A trial continues after its end only when THAT module was confirmed and its consent stands:
+
+- `entity_module_subscription.confirmed_at` - set when the payer confirms the module (Activate
+  with it ticked, a re-tick, onboarding's authorise), cleared by an untick. The trial-end job
+  (`_convert_due_trials`) converts and bills only rows where `store.trial_confirmed(row)` holds;
+  every other due trial expires (no charge, access closes at `trial_end`).
+- `entity_billing_consent` is APPEND-ONLY and per module: every activate / cancel / re-activate /
+  handover is a new row (`function_code`, `action` `activate|cancel`, payer `user_id`,
+  `actor_user_id`, `source` `confirmed|onboarding|transfer`, and `plan_id`/`amount`/`currency` -
+  the plan of the WHOLE set billed after the change, as the summary shows it, the server's own
+  quote). A module's consent is its latest row, valid only when `activate` for the current payer
+  (`store.module_consent_active`). Rows are stamped `created_at` in code, always after the
+  module's previous row (the database's `now()` is the transaction's start, and two rows in one
+  transaction would tie). The company rows (no module) are history plus "who agreed to pay"
+  (the wizard's flag, `confirmed_payer_for_entity`); they authorise no charge.
+- A module that is not live always asks before it is bought (`checkout._needs_confirmation`),
+  and a cancelled PAID module's `renew` answers **409** `{needs_confirmation: <resume-preview>}`
+  until it is sent `confirm: true`; confirming writes the module's new `activate` row.
+- Audit: `trial_confirm` (actor = who pressed), `trial_converted` / `trial_expired` (actor NULL,
+  the job); an untick is the existing `cancel`. A trial nobody activated is audited too, with
+  `payer_user_id` NULL (nullable since v0.29) and the note "no subscriber".
+- Append-only IN THE DATABASE: `trg_ebcon_append_only` refuses an UPDATE or DELETE of
+  `entity_billing_consent`, except a cascade from deleting the company or person and the dev
+  reset tools (replay `--reset`/`--teardown`, accounts-api `scripts/e2e_seed.py`), which
+  `SET LOCAL minty.consent_reset = 'on'` for their own transaction.
+- The modules page answers `future` - `{codes, amount, formatted_amount, currency, from}`, the
+  modules billed going forward priced as a set - and each card `trial_confirmed` /
+  `will_convert`; the panel, the conversion forecasts and `renewals.billable_codes_by_entity`
+  read the same per-module rule.
+- Onboarding (owner, 2026-12-12): once a card is saved AND billing authorised, the modules picked
+  at step 2 are confirmed (`checkout.confirm_onboarding_modules`, source `onboarding`) - at
+  finalize, or at a later `/billing/authorize`. Saving a card alone confirms nothing.
+- A handover gives the new payer one `activate` row (source `transfer`) per continuing module.
+- Existing data: `minty_db/schema/patches/2026-12-11_per_module_consent_backfill.sql` keeps
+  today's outcome (consented trials confirmed at their consent's time, plus an `activate` row
+  for them and for live paid modules, priced as the set the company continues with, actor =
+  the payer - every old row postdates the 2026-11-13 subscriber rule); run only after the owner
+  has reviewed the row list.
+
 **`activate-subscription` (2026-10-08)** — `{account?, payment_method?, codes?}`. The in-app act
 that CONFIRMS a started trial, and the only one besides onboarding's `/billing/authorize` that
 establishes the company's subscriber. It places the company on `account` first (the picker's own
@@ -212,14 +252,15 @@ record consent — one transaction, so a **402 "Choose a billing account for thi
 leaves the company exactly as subscriber-less as it was and the picker's "choose another and
 press again" loop is correct. Then:
 
-- a trial still RUNNING → `{ok: true, charged: false}`. Nothing is charged; it converts at term
-  end, exactly as `authorize-billing` describes;
+- a trial still RUNNING → `{ok: true, charged: false}`. Nothing is charged; the running trials
+  named in `codes` are confirmed and convert at term end, the others end with their trial
+  (2026-12-11); a code that is neither a running trial nor one to buy back is **422**;
 - a trial already OVER **and `codes` naming which modules to buy back** → the same, then the
   restart path (`_restart_state_and_codes` → `confirm_modules_checkout`, the identical
   code-resolution and pricing `restart-billing` uses) → `{ok: true, charged: true, restarted:
   […]}`.
 
-**No `codes` means no charge**, whatever the company's state: a company can have one module
+**No `codes` means no charge - and no module confirmed** (2026-12-11), whatever the company's state: a company can have one module
 trialling and another lapsed, and the button on the running trial's card must not quietly buy
 back the other. The client may ask WHICH, never WHETHER. Other refusals: **409** "There is no
 subscription to activate for this company." and **409** `SOMEONE_ELSE_ACTIVATED` when two admins
@@ -276,8 +317,9 @@ there makes the sort raise, which the route turns into an empty notice. The tria
 
 **A trial unticked is still a trial (owner, 2026-11-10).** During a free trial the tick means
 "continue on a paid plan when the trial ends"; unticking only clears that. `cancel` on a running
-trial writes `phase = scheduled_cancel` (kept as the internal "won't convert" flag - no schema
-change), the free days and access run on, and `renew` puts it back to `trial`, as many times as
+trial writes `phase = scheduled_cancel`, clears `confirmed_at` and appends a `cancel` consent row
+(2026-12-11), the free days and access run on, and `renew` (or `authorize-billing {codes}`) puts
+it back to `trial`, confirmed, with a new `activate` row, as many times as
 the admin likes until `trial_end` (`test_a_trial_untick_is_reversible_without_limit`). The
 module card keeps its flags (`trial_cancelled`, and `pending_cancel`/`cancel_at_period_end`,
 which `panel.py`'s billing-forward check reads), and the subscriptions list
@@ -373,7 +415,7 @@ of `Minty/docs/schema/01_schema_rebased.sql`):
 | `payer_billing_group` | a billing ACCOUNT: payer, its name (`billing_company`) and `billing_email`, the card it charges, `paid_through`, dunning state. Several per payer, all renewing on the payer's one anchor; opened, renamed, re-carded and given companies from the portal (§2) |
 | `billing_account_payment_method` | the account's cards, one default |
 | `entity_billing_group` | which account pays for a company (one payer per company); `source` is how it got there — `capture`, `chosen`, `backfill`, `confirmed`, `transfer`, and `moved` for the portal's "Change billing account" |
-| `entity_billing_consent` | a member's consent to be billed for a company |
+| `entity_billing_consent` | append-only consent history: per module since v0.29 (`function_code`, `action`, `actor_user_id`, `plan_id`/`amount`/`currency`; a module's consent = its latest row); the older company rows (no module) record who agreed to pay and authorise nothing |
 | `entity_module_subscription` | THE subscription: company × module, phase, payer, `app_access_until`, trial/billing dates. `payer_user_id` is NULL until billing is confirmed — a trial has no subscriber (2026-10-08, Minty's `x2a01_ems_payer_nullable`); read it through `store.payer_for_entity`, which answers from a row that HAS one |
 | `user_stripe_customer` | a person's Stripe customer, billing anchor, currency |
 | `subscription_invoice` / `_line` | invoices raised on an account and each company's share; `idempotency_key` is the double-charge guard. A RE-ISSUED invoice (§6) adds two key forms: the replacement claims `refresh-<dead id>` until it takes the period's key, and the dead row keeps `<key>~<dead id>` (`~`, not `-`: `dunning._names_period` reads `<key>-…` as the same period). A REPLAY (`replay_scenarios`) claims renewals as `<key>-<customer[-12:]>` (`renewals.replay_scope`) and leaves them on the dev DB; the renewal run and dunning resolve the period's key through `renewals.claimed_period_key` (plain first, then the scoped form - two exact lookups), so a replayed period is never raised a second time |
@@ -1235,14 +1277,21 @@ refuses a rename that comes before its company's last move.
 | N25a / N52b | Yardley / Cedarcroft | as N24a/N42b, then cancel the bought one CANCELLED |
 | N26a / N62b | Zephyr Lane / Dunmore | as N24a/N42b, then nominate FAILING |
 
+**Per-module consent in the replay (2026-12-12).** `_consent` ticks the company's running
+trials (`activate_entity_billing(entity, user, codes=...)`; the event carries no code, and every
+script has one running trial at its consent). A `buy` writes the bought module's own `activate`
+row (`_consent_to_bought`, what `confirm_modules_checkout` writes in the app), and confirms no
+sibling - so N24a/N25a/N26a/N42b/N52b/N62b carry their own `consent` event at CONSENTED.
+`--reset` and `--teardown` clear consent rows inside a transaction that sets
+`minty.consent_reset` (the table is append-only in the database since minty-db v0.29). M24, M42,
+M25, M52, M26, M62 and N22a/N22b are REACHABLE now (each trial is confirmed on its own) but not
+lived: `UNREACHABLE_05A` says so, and the counts are unchanged.
+
 **The ten frames not lived.** Each is in `UNREACHABLE_05A` with its reason:
 
-- **M24, M42, M25, M52, M26, M62.** A trial beside a paid module is always confirmed.
-  - `will_convert` is card AND consent (`cards.py:74-80`). Consent is per company, it has no
-    revoke, and every purchase records it.
-  - The card belongs to the whole account. Removing it is only possible once nothing bills, and it
-    would unconfirm every trial the payer has.
-  - minty-web's `?summary=M24` fixture draws a state the engine never produces.
+- **M24, M42, M25, M52, M26, M62.** Reachable since 2026-12-12, not yet lived: a trial beside a paid
+  module stays unconfirmed until its own consent (per-module consent). The script is its N-twin
+  without the `consent` event.
 - **M46, M64.** One module past due beside one paid up needs two paid-through dates on one company,
   and one card group cannot hold them.
   - The only route is a probable engine bug: `payment_methods.set_for_entity` moves a past-due
@@ -1251,9 +1300,8 @@ refuses a rename that comes before its company's last move.
     chased.
   - The recipe, if it is ever wanted: buy; nominate FAILING at -8; nominate onto a working card at
     -2; buy the other module at -1.
-- **N22a, N22b.** `will_convert` is computed once per company, so two trials are confirmed together
-  or not at all. A cancelled (unticked) trial renders as a trial that will not continue (since
-  2026-11-10; it read CANCELLATION_PENDING before), so it doesn't help.
+- **N22a, N22b.** Reachable since 2026-12-12, not yet lived: each trial is confirmed on its own, so
+  one of two can be.
 
 **Where it differs from the drawings, knowingly:**
 - Cards read Visa 4242 (`tok_visa`) instead of 4121.

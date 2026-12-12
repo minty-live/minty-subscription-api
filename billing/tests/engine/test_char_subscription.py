@@ -257,8 +257,8 @@ def test_a_trial_that_ends_without_a_card_expires_and_lapses(shop, monkeypatch):
 
 def _payer_with_a_card(owner, entity):
     """The payer's Stripe customer, a billing account on a card with this company on it,
-    the company's billing consent, AND the payer established on its module rows - what a
-    conversion needs.
+    the company's billing consent, the payer established on its module rows AND each module
+    confirmed - what a conversion needs.
 
     The last one is the act "Activate Subscription" makes (``checkout.activate_entity_billing``
     → ``store.establish_entity_payer``): a trial establishes no subscriber, so without it the
@@ -271,6 +271,13 @@ def _payer_with_a_card(owner, entity):
     store.nominate_card_for_entity(entity.id, owner.id, "pm_card", source="chosen")
     store.record_billing_consent(entity.id, owner.id, source="module_card")
     store.establish_entity_payer(entity.id, owner.id)
+    # Ticked when it was activated: since 2026-12-11 only a CONFIRMED module converts.
+    from billing.services import checkout
+
+    checkout.confirm_trial_modules(
+        entity.id, owner.id, [row.function_code for row in store.module_rows_for_entity(entity.id)],
+        actor_user_id=owner.id, source="confirmed",
+    )
 
 
 def test_a_trial_that_ends_with_a_card_converts_to_an_exact_in_house_invoice(shop, monkeypatch):
@@ -319,7 +326,12 @@ def test_a_trial_that_ends_with_a_card_converts_to_an_exact_in_house_invoice(sho
     row = module_row(entity.id)
     assert str(row.phase) == "scheduled_cancel"
     assert row.app_access_until is not None and row.app_access_until > ended
-    audit = list(SubscriptionAuditLog.objects.filter(entity_id=entity.id))
+    # The conversion wrote its own rows (trial_confirm when ticked, trial_converted by the job,
+    # since 2026-12-11); the cancellation is one row of its own.
+    assert SubscriptionAuditLog.objects.filter(
+        entity_id=entity.id, action="trial_converted", actor_user_id__isnull=True
+    ).count() == 1
+    audit = list(SubscriptionAuditLog.objects.filter(entity_id=entity.id, action="cancel"))
     assert len(audit) == 1
     (entry,) = audit
     assert str(entry.function_code) == MODULE

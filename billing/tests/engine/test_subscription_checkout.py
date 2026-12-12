@@ -19,6 +19,8 @@ from datetime import UTC, datetime
 
 import pytest
 
+from .conftest import stub_module_consent
+
 # The price catalog is patched BY DOTTED PATH, not via an imported reference:
 # conftest re-imports project modules mid-session, so a module object captured at
 # import time is not the one the code under test ends up calling.
@@ -158,6 +160,7 @@ def _wire(monkeypatch, *, card=None, module_rows=None, billed_codes=(),
     # Default to an entity the payer HAS authorised, so these tests keep testing
     # pricing mechanics. The consent gate is covered separately below.
     monkeypatch.setattr(store, "has_billing_consent", lambda eid, user_id=None: True)
+    stub_module_consent(monkeypatch)
     monkeypatch.setattr(store, "record_billing_consent", lambda eid, uid, source: None)
     monkeypatch.setattr(
         store, "nominate_card_for_entity", lambda eid, uid, pm, source="chosen": None
@@ -270,6 +273,7 @@ def test_the_confirmation_shows_the_nominated_card_not_the_default(monkeypatch):
 
     checkout, _calls = _wire(monkeypatch, card="pm_nominated")
     monkeypatch.setattr(store, "has_billing_consent", lambda eid, user_id=None: False)
+    stub_module_consent(monkeypatch, confirmed=False)
     shown: list = []
     monkeypatch.setattr(
         checkout, "payment_method_display", lambda pm: shown.append(pm) or {"last4": "4242"}
@@ -291,6 +295,7 @@ def test_a_saved_card_alone_does_not_authorise_a_second_entity(monkeypatch):
 
     checkout, calls = _wire(monkeypatch, card="pm_saved")
     monkeypatch.setattr(store, "has_billing_consent", lambda eid, user_id=None: False)
+    stub_module_consent(monkeypatch, confirmed=False)
     monkeypatch.setattr(
         checkout, "payment_method_display",
         lambda pm: {"brand": "visa", "last4": "4242"},
@@ -319,6 +324,7 @@ def test_confirming_records_consent_then_bills(monkeypatch):
     consented = {"value": False}
 
     monkeypatch.setattr(store, "has_billing_consent", lambda eid, user_id=None: consented["value"])
+    stub_module_consent(monkeypatch, confirmed=False)
     monkeypatch.setattr(
         store, "record_billing_consent",
         lambda eid, uid, source: (consents.append((eid, uid, source)),
@@ -341,6 +347,7 @@ def test_confirmation_amount_is_the_bundle_price_not_the_sum(monkeypatch):
 
     checkout, calls = _wire(monkeypatch, card="pm_saved")
     monkeypatch.setattr(store, "has_billing_consent", lambda eid, user_id=None: False)
+    stub_module_consent(monkeypatch, confirmed=False)
     monkeypatch.setattr(checkout, "payment_method_display", lambda pm: None)
 
     result = checkout.start_modules_checkout(

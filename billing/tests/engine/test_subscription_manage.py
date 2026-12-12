@@ -26,6 +26,8 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from .conftest import stub_module_consent
+
 # The price catalog is patched BY DOTTED PATH, not via an imported reference:
 # conftest re-imports project modules mid-session, so a module object captured at
 # import time is not the one the code under test ends up calling.
@@ -142,6 +144,7 @@ def _wire(monkeypatch, *, rows, paid_through=None, now=None):
     # An entity being managed here is already billing, so it has consent. The gate
     # itself is covered in test_subscription_checkout / test_subscription_trials.
     monkeypatch.setattr(store, "has_billing_consent", lambda eid, user_id=None: True)
+    stub_module_consent(monkeypatch)
     monkeypatch.setattr(store, "record_billing_consent", lambda eid, uid, source: None)
     monkeypatch.setattr(
         store, "billing_cycle_for_user",

@@ -124,6 +124,7 @@ from datetime import UTC, datetime, timedelta
 
 from django.conf import settings
 from django.core.management.base import BaseCommand
+from django.db import transaction
 
 from billing.services import _context
 
@@ -415,24 +416,33 @@ CATALOGUE = [
     (_frame_name("N23a"), [
         ("trial", PR, LAPSED), ("trial", PC, RUNNING), ("consent", "-", CONSENTED),
     ]),
-    # No consent event on these: the buy records it, and consent is per ENTITY — which is
-    # exactly why their M-twins (M24, M42, ...) cannot be lived at all.
-    (_frame_name("N24a"), [("buy", PR, BOUGHT), ("trial", PC, RUNNING)]),
+    # Consent is per MODULE (the owner, 2026-12-11): the buy confirms only the module bought, so
+    # the running trial beside it is confirmed by its own consent event. Without it the trial is
+    # unconfirmed - its M-twin (M24, M42, ...), reachable now but not lived.
+    (_frame_name("N24a"), [
+        ("buy", PR, BOUGHT), ("trial", PC, RUNNING), ("consent", "-", CONSENTED),
+    ]),
     (_frame_name("N25a"), [
-        ("buy", PR, BOUGHT), ("trial", PC, RUNNING), ("cancel", PR, CANCELLED),
+        ("buy", PR, BOUGHT), ("trial", PC, RUNNING), ("consent", "-", CONSENTED),
+        ("cancel", PR, CANCELLED),
     ]),
     (_frame_name("N26a"), [
-        ("buy", PR, BOUGHT), ("trial", PC, RUNNING), ("nominate", FAILING_CARD, FAILING),
+        ("buy", PR, BOUGHT), ("trial", PC, RUNNING), ("consent", "-", CONSENTED),
+        ("nominate", FAILING_CARD, FAILING),
     ]),
     (_frame_name("N32b"), [
         ("trial", PC, LAPSED), ("trial", PR, RUNNING), ("consent", "-", CONSENTED),
     ]),
-    (_frame_name("N42b"), [("buy", PC, BOUGHT), ("trial", PR, RUNNING)]),
+    (_frame_name("N42b"), [
+        ("buy", PC, BOUGHT), ("trial", PR, RUNNING), ("consent", "-", CONSENTED),
+    ]),
     (_frame_name("N52b"), [
-        ("buy", PC, BOUGHT), ("trial", PR, RUNNING), ("cancel", PC, CANCELLED),
+        ("buy", PC, BOUGHT), ("trial", PR, RUNNING), ("consent", "-", CONSENTED),
+        ("cancel", PC, CANCELLED),
     ]),
     (_frame_name("N62b"), [
-        ("buy", PC, BOUGHT), ("trial", PR, RUNNING), ("nominate", FAILING_CARD, FAILING),
+        ("buy", PC, BOUGHT), ("trial", PR, RUNNING), ("consent", "-", CONSENTED),
+        ("nominate", FAILING_CARD, FAILING),
     ]),
 ]
 
@@ -442,10 +452,9 @@ FRAMES_05A = [f"M{pc}{pr}" for pc in range(1, 7) for pr in range(1, 7)] + [
 ]
 
 _CONFIRMED = (
-    "a trial beside a paid module is always CONFIRMED: will_convert is card AND consent, "
-    "consent is per entity with no revoke and every purchase records it, and the card is "
-    "the whole account's (removing it, possible only once nothing bills, would unconfirm "
-    "every trial the payer has)"
+    "reachable since 2026-12-11 (consent is per module: a trial beside a paid module stays "
+    "unconfirmed until its own consent), not yet lived - the script is its N-twin without the "
+    "consent event"
 )
 _STRANDED = (
     "one module past due beside one paid up needs two paid-through dates on one entity, "
@@ -454,8 +463,8 @@ _STRANDED = (
     "guard), a probable engine bug that strands the row past_due for good"
 )
 _TOGETHER = (
-    "will_convert is computed once per entity, so two trials are confirmed together or not "
-    "at all; no database state draws this frame"
+    "reachable since 2026-12-11 (each trial is confirmed on its own, so one of two can be), "
+    "not yet lived"
 )
 UNREACHABLE_05A = {
     "M24": _CONFIRMED, "M42": _CONFIRMED, "M25": _CONFIRMED, "M52": _CONFIRMED,
@@ -1732,11 +1741,22 @@ def _consent(entity, user, run: dict) -> None:
     """Confirm a trial's billing as the app does: the company on an account (the picker's
     move), then ``activate_entity_billing`` - payer, account and consent together. Recording
     consent alone (as before 2026-12-11) left the trial with no payer, and a trial with no
-    payer EXPIRES at term end instead of converting."""
-    from billing.services.checkout import activate_entity_billing
+    payer EXPIRES at term end instead of converting.
 
+    PER MODULE (the owner, 2026-12-11): the press names the trials ticked, and only those
+    continue. The event carries no code ("-"), so it ticks the company's running trials - every
+    script has one running trial at its consent."""
+    from billing.services import clock, store
+    from billing.services.checkout import _running_trial, activate_entity_billing
+
+    now = clock.now()
+    codes = [
+        row.function_code.upper()
+        for row in store.module_rows_for_entity(entity.id)
+        if _running_trial(row, now)
+    ]
     _pick_account(entity, run)
-    activate_entity_billing(entity, user)
+    activate_entity_billing(entity, user, codes=codes)
 
 
 def _werkzeug_pbkdf2(password: str, iterations: int = 600000) -> str:
@@ -1805,6 +1825,28 @@ def _buy(run: dict, entity, user, code: str) -> list[str]:
     return ck._create_paid_subscriptions(
         entity, user, customer_id, plans, payment_method, uuid.uuid4().hex
     )
+
+
+def _consent_to_bought(entity, run: dict, code: str) -> None:
+    """The bought module's own 'activate' consent row - what ``confirm_modules_checkout`` writes
+    in the app (2026-12-11), which ``_buy`` bypasses to reach the charge directly."""
+    from billing.services import checkout as ck
+    from billing.services import store
+
+    store.record_module_consent(
+        entity.id, code, run["user_id"],
+        action=store.CONSENT_ACTIVATE, source="confirmed",
+        actor_user_id=run["user_id"], plan=ck._shown_plan(entity.id),
+    )
+
+
+def _allow_consent_reset() -> None:
+    """entity_billing_consent is append-only in the database (minty-db v0.29): a dev reset may
+    clear its test companies' rows only inside a transaction that says so."""
+    from django.db import connection
+
+    with connection.cursor() as cursor:
+        cursor.execute("SET LOCAL minty.consent_reset = 'on'")
 
 
 @contextmanager
@@ -2054,6 +2096,7 @@ def replay(run: dict, dry: bool = False) -> None:
                     elif kind == "buy":
                         store.record_billing_consent(entity.id, run["user_id"], "confirmed")
                         got = _buy(run, entity, user, code)
+                        _consent_to_bought(entity, run, code)
                         log.append(f"    BUY    {code:<11} {name[:30]} -> {got}")
                     elif kind == "cancel":
                         cancel_module(entity, user, code, reason="replay")
@@ -2234,7 +2277,9 @@ def reset(run: dict) -> None:
         rows, _ = EntityModuleSubscription.objects.filter(payer_user_id=run["user_id"]).delete()
         consents = 0
         if ids:
-            consents, _ = EntityBillingConsent.objects.filter(entity_id__in=ids).delete()
+            with transaction.atomic():
+                _allow_consent_reset()
+                consents, _ = EntityBillingConsent.objects.filter(entity_id__in=ids).delete()
         invoice_ids = list(
             SubscriptionInvoice.objects.filter(payer_user_id=run["user_id"]).values_list("id", flat=True)
         )
@@ -2284,7 +2329,11 @@ def teardown(run: dict) -> None:
             return
         EntityModuleSubscription.objects.filter(entity_id__in=ids).delete()
         UserEntity.objects.filter(entity_id__in=ids).delete()
-        Entity.objects.filter(id__in=ids).delete()
+        # The ORM deletes the companies' consent rows itself (a cascade it runs, not the
+        # database's), so the append-only trigger has to be told.
+        with transaction.atomic():
+            _allow_consent_reset()
+            Entity.objects.filter(id__in=ids).delete()
         print(f"removed {len(ids)} entities for {run['tag']}")
 
 
