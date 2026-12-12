@@ -456,6 +456,9 @@ def _failed_invoice(payer, account, *, total, status="open", currency="HKD", ide
 
     from minty_db.models import SubscriptionInvoice
 
+    from billing.tests.engine.conftest import seed_currency
+
+    seed_currency(currency)  # fk_si_currency on Postgres; SQLite never checks it
     SubscriptionInvoice(
         id=uuid.uuid4(),
         payer_user_id=str(payer.id),
