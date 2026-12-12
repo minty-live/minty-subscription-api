@@ -832,6 +832,16 @@ def _account_for_confirm(
         return sub_store.set_account_identity(
             retried.id, billing_email=billing_email, billing_company=billing_company
         )
+    single = sub_store.single_account_for(user_id)
+    if single is not None:
+        # One account per payer: the card joins it, on the shelf (adding is not switching),
+        # and the company/email meant for a new account do not rename it.
+        logger.info(
+            "payment methods: payer {} has one account, {}; {} goes on it",
+            user_id, single.id, payment_method,
+        )
+        sub_store.add_card_to_group(single.id, payment_method)
+        return single
     return sub_store.create_billing_account(
         user_id, payment_method,
         billing_email=billing_email, billing_company=billing_company,

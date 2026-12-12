@@ -47,6 +47,17 @@ account for this company." and records no consent - the screen opens the Billing
 picker on it. The old backstop `checkout._ensure_nominated`, which put such a company on the
 Stripe customer's DEFAULT card, is deleted (2026-10-01).
 
+**ONE SUBSCRIBER = ONE BILLING ACCOUNT, for now (owner, 2026-12-12).** The tables and services
+still hold several accounts per payer, kept for later; `store.MULTI_BILLING_ACCOUNTS = False`
+makes the three paths that could open a SECOND account reuse the payer's oldest one
+(`store.single_account_for`): a confirm naming no `billing_group_id` puts the card on that
+account's shelf (its company/email do not rename it); a card-keyed nomination onto a card no
+account charges makes that card the account's charged card; onboarding's `POST
+/billing/accounts` answers the existing account with the card on its shelf. A payer's first
+account still opens on each path. minty-web and minty-onboarding-web carry the same switch
+(`lib/billingAccountRule.ts`, `lib/billing.ts`): payers see only their oldest account and are
+never offered another. Turning all three on restores the multi-account behaviour.
+
 **AND IT IS THE ONLY THING THAT MAKES A SUBSCRIBER (the user's, 2026-10-08).** A company's
 payer is established by exactly one act: putting it on a billing account and confirming
 billing. Two doors onto that act, and no others — the wizard's `POST
@@ -412,7 +423,7 @@ of `Minty/docs/schema/01_schema_rebased.sql`):
 |---|---|
 | `billing_plan` | the price catalog (`code` = the module code, or the bundle `PAYMENT_REQUEST+PETTY_CASH`; minor units). Renamed from the old plan word `BILL` / `BILL+PETTY_CASH` in every database on 2026-11-03; there is no fallback, so a database still holding `BILL` rows prices nothing until renamed |
 | `billing_policy` | the singleton of windows: trial days, post-cancel access days, past-due window, retry offsets `1..13` |
-| `payer_billing_group` | a billing ACCOUNT: payer, its name (`billing_company`) and `billing_email`, the card it charges, `paid_through`, dunning state. Several per payer, all renewing on the payer's one anchor; opened, renamed, re-carded and given companies from the portal (§2) |
+| `payer_billing_group` | a billing ACCOUNT: payer, its name (`billing_company`) and `billing_email`, the card it charges, `paid_through`, dunning state. Several per payer in the tables, but ONE while `store.MULTI_BILLING_ACCOUNTS` is off (§ the card rule); all renewing on the payer's one anchor; opened, renamed, re-carded and given companies from the portal (§2) |
 | `billing_account_payment_method` | the account's cards, one default |
 | `entity_billing_group` | which account pays for a company (one payer per company); `source` is how it got there — `capture`, `chosen`, `backfill`, `confirmed`, `transfer`, and `moved` for the portal's "Change billing account" |
 | `entity_billing_consent` | append-only consent history: per module since v0.29 (`function_code`, `action`, `actor_user_id`, `plan_id`/`amount`/`currency`; a module's consent = its latest row); the older company rows (no module) record who agreed to pay and authorise nothing |

@@ -41,6 +41,12 @@ Stripe card.
       `billing_group_id` nor a new account's `billing_company` + `billing_email` → 422 "Choose a
       billing account for this card." Naming only one of `billing_company` / `billing_email` is
       also 422, in the form's own words.
+- [ ] One account per payer (`store.MULTI_BILLING_ACCOUNTS` off, 2026-12-12): for a payer who
+      already has an account, a confirm with company + email and no `billing_group_id`, a
+      card-keyed nomination (`entity-payment-method`, `authorize-billing`/`billing/authorize`
+      with `payment_method`) onto a new card, and onboarding's `POST /billing/accounts` all
+      leave ONE `payer_billing_group` row - the oldest - with the card on it. A payer with none
+      still gets their first.
 - [ ] `authorize-billing` / `billing/authorize` for a company on NO billing account, with no
       `payment_method` given, → 402 "Choose a billing account for this entity." and records no
       consent.

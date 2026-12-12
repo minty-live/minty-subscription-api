@@ -213,9 +213,14 @@ def billing_accounts(request):
         payment_methods._owned(uid, payment_method)
         # The email rule before the write (printable ASCII; 422 in the form's words).
         email, _ = validate_identity(billing_email, None, require_both=False)
-        account = sub_store.create_billing_account(
-            uid, payment_method, billing_email=email, billing_company=billing_company
-        )
+        account = sub_store.single_account_for(uid)
+        if account is not None:
+            # One account per payer: the card joins it, and it answers as itself.
+            sub_store.add_card_to_group(account.id, payment_method)
+        else:
+            account = sub_store.create_billing_account(
+                uid, payment_method, billing_email=email, billing_company=billing_company
+            )
         return {
             "id": account.id,
             "billing_email": account.billing_email,

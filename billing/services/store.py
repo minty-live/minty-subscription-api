@@ -62,6 +62,14 @@ from billing.services.constants import (
     PHASE_TRIAL,
 )
 
+# One subscriber = one billing account (owner, 2026-12-12). The tables and every service
+# still hold several accounts per payer, for later; while this is False the three paths that
+# could open a SECOND account - ``payment_methods._account_for_confirm``, ``_group_for_card``
+# and onboarding's ``POST /billing/accounts`` - reuse the payer's oldest account instead
+# (``single_account_for``). A payer's first account still opens. minty-web and
+# minty-onboarding-web carry the same switch for their screens.
+MULTI_BILLING_ACCOUNTS = False
+
 # Columns a caller may set on an existing row WITHOUT disturbing the fields it doesn't
 # pass. payer_user_id / entity_id / function_code are identity and handled separately.
 _MODULE_MUTABLE_FIELDS = frozenset(
@@ -838,6 +846,22 @@ def billing_groups_for_payer(user_id) -> list[PayerBillingGroup]:
     )
 
 
+def single_account_for(user_id) -> PayerBillingGroup | None:
+    """The account a new card must join instead of opening another, or None.
+
+    None while ``MULTI_BILLING_ACCOUNTS`` is on, or when the payer has no account yet (their
+    first one still opens). Otherwise their OLDEST account - the one every screen shows a
+    payer who already held several before the rule.
+    """
+    if MULTI_BILLING_ACCOUNTS or not user_id:
+        return None
+    return (
+        PayerBillingGroup.objects.filter(payer_user_id=str(user_id))
+        .order_by("created_at", "id")
+        .first()
+    )
+
+
 # --- the cards on an account ---------------------------------------------------------
 #
 # ``payer_billing_group.stripe_payment_method_id`` is the card an account CHARGES.
@@ -1130,6 +1154,18 @@ def _group_for_card(payer: str, payment_method_id) -> PayerBillingGroup:
         )
     if matches:
         return matches[0]
+
+    single = single_account_for(payer)
+    if single is not None:
+        # One account per payer: it charges one card for every company on it, so the card
+        # this nomination names becomes that card (a nomination keyed by card has to charge
+        # it), rather than opening a second account.
+        logger.info(
+            "billing: payer {} has one account, {}; it now charges {}",
+            payer, single.id, payment_method_id,
+        )
+        add_card_to_group(single.id, payment_method_id, make_default=True)
+        return single
 
     group = PayerBillingGroup(
         id=_uuid(), payer_user_id=payer, stripe_payment_method_id=str(payment_method_id),
