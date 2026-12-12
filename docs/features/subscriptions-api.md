@@ -1193,7 +1193,9 @@ Verified 2026-10-07 against local `postgres` and the 2026-10-07 Supabase dump.
 
 | Script | Tag | Payer id | Login | Seeded |
 |---|---|---|---|---|
-| `CATALOGUE` | `Digitalisation` | `44444444-5555-6666-7777-888888888888` | `digitalisation+catalogue@oliveandvinehk.com` | dev **and** Supabase, 38 companies each |
+| `CATALOGUE_WORKING` | `Digitalisation` | `ba5d3d6f-4a24-5036-8115-4d587b6d218c` | `digitalisation+catalogue@oliveandvinehk.com` | dev **and** Supabase `pettycashv3`, 29 companies (2026-12-12; 38 before the split) |
+| `CATALOGUE_FAILING` | `Failed` | `3bee8b26-5e7a-5c72-9b9b-aa6056b714e0` | `digitalisation+failed@oliveandvinehk.com` | dev **and** Supabase `pettycashv3`, 9 companies (2026-12-12) |
+| `SUSPENDED` | `Lucky` | `45e3d4e5-5d15-5cfd-a8e3-9d45dcc1290a` | `luckyjh0103@gmail.com` | dev **and** Supabase `pettycashv3`, 2 (2026-12-12) |
 | `CATALOGUE` | `Ang` | `88888888-9999-0000-1111-222222222222` | `angelika.tardaguela+catalogue@oliveandvinehk.com` | dev only, 38. On Supabase that address is a **different**, UI-made user (`1f619de1-…`) that never held a catalogue |
 | `LIFECYCLE` | `A3` | `a3a3a3a3-0000-1111-2222-333333333333` | `angelika.tardaguela+lifecycle@oliveandvinehk.com` | dev only, 4 |
 | `LIFECYCLE` | `A1` | `55555555-6666-7777-8888-999999999999` | `digitalisation+lifecycle@oliveandvinehk.com` | **never seeded** in either database |
@@ -1289,10 +1291,19 @@ retried. Seeded for Lucky on Supabase `pettycashv3` (2026-12-12).
 
 The run covers 52 days.
 
-**The two billing accounts are named for what happens to them**: **Success** (the working
-card, which 20 companies renew on) and **Failed** (the declining card the 9 suspended
-companies are on). Unnamed, an account reads as its payer (`portal.account_name`), so the two
-read the same in the 08-A picker. The event is `rename` (the store write 08-C's "Save billing
+**Two payers, one billing account each (the user, 2026-12-12).** With one account per payer
+(`store.MULTI_BILLING_ACCOUNTS` off, the owner 2026-12-12), moving a company onto the declining
+card makes that card the payer's only account's card, and every company on the payer fails with
+it. So the catalogue is seeded in two halves: `--run catalogue` (`CATALOGUE_WORKING`, 29
+companies on the working card) and `--run catalogue-failed` (`CATALOGUE_FAILING`, the 9 that
+`nominate FAILING`: M16, M36, M56, M61, M63, M65, M66, N26a, N62b) for a second login.
+`CATALOGUE` stays the whole of 05·A, so every check against the design still sees all 38 frames.
+Each half needs a buy at `ANCHOR_BUY` (its own anchor; `_check_scripts` refuses one without):
+M44 for the working half, M66 for the failing half.
+
+**The billing accounts are named for what happens to them**: **Success** (the working half's)
+and **Failed** (the failing half's). Unnamed, an account reads as its payer
+(`portal.account_name`). The event is `rename` (the store write 08-C's "Save billing
 account" makes, `store.set_account_identity`). It sorts after `buy`, `consent` and `nominate`
 on the same day, so a rename on the day of a move names the account moved to. `_check_catalogue`
 refuses a rename that comes before its company's last move.
@@ -1315,7 +1326,7 @@ refuses a rename that comes before its company's last move.
 | M45 / M54 | Solera Group / Juniper Row | buy both BOUGHT; cancel one CANCELLED |
 | M55 | Tidal Works | buy both BOUGHT; cancel both CANCELLED |
 | M56 / M65 | Northgate / Oakhaven | buy both BOUGHT; cancel one CANCELLED; nominate FAILING (the extension rides the declined invoice) |
-| M66 | Halcyon Labs | buy both BOUGHT; nominate FAILING; rename that account **Failed** |
+| M66 | Halcyon Labs | buy both ANCHOR_BUY (the failing half's anchor); nominate FAILING; rename that account **Failed** |
 | N12b / N21a | Rosewood / Silverbrook | trial RUNNING; consent CONSENTED |
 | N23a / N32b | Vantage Point / Amberton | trial the other LAPSED; trial RUNNING; consent CONSENTED |
 | N24a / N42b | Westbay / Birchwood | buy the other BOUGHT; trial RUNNING (the buy's consent confirms it) |
@@ -1358,7 +1369,8 @@ lived: `UNREACHABLE_05A` says so, and the counts are unchanged.
 
 **Shelf life.** Two to five days. SUSPENDED lapses at R+7 (+2 to +5); trials end at +14 and
 turn red from +7; cancellations end at +15. Re-run to refresh:
-`--run catalogue --as <email> --tag <tag> --payer-id <uuid> --reset --teardown --setup --replay --report`.
+`--run catalogue --as <email> --tag <tag> --payer-id <uuid> --reset --teardown --setup --replay --report`,
+and the same with `--run catalogue-failed` for the failing half's login.
 
 `replay()` refuses a payer that still holds an anchor (run `--reset`). `reset()` deletes the payer's
 nominations *by payer*: a company nominated onto one of its cards by hand once blocked the group

@@ -325,10 +325,9 @@ FAILING = -8        # onto the declining card BEFORE R. R declines, that card's 
                     # until R + 7 — the catalogue's shelf life, two to five days
 CANCELLED_SUSPENDED = -1  # S55: both modules cancelled AFTER R declined them (R falls -5..-2)
 FAILING_CARD = f"F:{CARD_FAIL}"   # ONE card for every suspended company: one invoice, one
-                                  # retry stream, and the rest of the account unaffected
-# The two billing accounts are NAMED for what happens to them. Unnamed, an account reads as
-# its payer (``portal.account_name``), so both read "Angelika Tardaguela" and the 08-A
-# picker cannot tell them apart.
+                                  # retry stream (on catalogue-failed's own payer)
+# The two payers' billing accounts are NAMED for what happens to them. Unnamed, an account
+# reads as its payer (``portal.account_name``).
 WORKING_ACCOUNT = "Success"
 FAILING_ACCOUNT = "Failed"
 
@@ -412,11 +411,13 @@ CATALOGUE = [
         ("buy", PC, BOUGHT), ("buy", PR, BOUGHT), ("cancel", PR, CANCELLED),
         ("nominate", FAILING_CARD, FAILING),
     ]),
+    # The failing half's ANCHOR (``CATALOGUE_FAILING``): that payer's first charge, so its
+    # renewal R falls inside the run, after FAILING has moved it onto the declining card.
     (_frame_name("M66"), [
-        ("buy", PC, BOUGHT), ("buy", PR, BOUGHT), ("nominate", FAILING_CARD, FAILING),
+        ("buy", PC, ANCHOR_BUY), ("buy", PR, ANCHOR_BUY), ("nominate", FAILING_CARD, FAILING),
         ("rename", FAILING_ACCOUNT, FAILING),
     ]),
-    (_frame_name("N12b"), [("trial", PR, RUNNING), ("consent", "-", CONSENTED)]),
+    (_frame_name("N12b"),[("trial", PR, RUNNING), ("consent", "-", CONSENTED)]),
     (_frame_name("N21a"), [("trial", PC, RUNNING), ("consent", "-", CONSENTED)]),
     (_frame_name("N23a"), [
         ("trial", PR, LAPSED), ("trial", PC, RUNNING), ("consent", "-", CONSENTED),
@@ -451,7 +452,22 @@ CATALOGUE = [
     ]),
 ]
 
-FRAMES_05A = [f"M{pc}{pr}" for pc in range(1, 7) for pr in range(1, 7)] + [
+
+def _fails(script) -> bool:
+    return any(kind == "nominate" and code == FAILING_CARD for kind, code, _when in script)
+
+
+# TWO PAYERS, one billing account each (the user, 2026-12-12). With one account per payer
+# (``store.MULTI_BILLING_ACCOUNTS`` off, the owner 2026-12-12) moving a company onto the
+# declining card makes that card the payer's ONLY account's card, so every company on the
+# payer fails with it - the Active ones read Suspended too. So the companies that go onto the
+# declining card are seeded for a payer of their own (``--run catalogue-failed``), and the
+# catalogue's own payer keeps the rest on the working card (``--run catalogue``). ``CATALOGUE``
+# stays the whole of 05·A, so every check against the design still sees all 38 frames.
+CATALOGUE_WORKING = [entry for entry in CATALOGUE if not _fails(entry[1])]
+CATALOGUE_FAILING = [entry for entry in CATALOGUE if _fails(entry[1])]
+
+FRAMES_05A =[f"M{pc}{pr}" for pc in range(1, 7) for pr in range(1, 7)] + [
     "N12b", "N21a", "N22a", "N22b", "N23a", "N24a", "N25a", "N26a",
     "N32b", "N42b", "N52b", "N62b",
 ]
@@ -478,10 +494,10 @@ UNREACHABLE_05A = {
     "N22a": _TOGETHER, "N22b": _TOGETHER,
 }
 
-# M66 on a payer of its own (2026-12-11): both modules suspended, for one tester. Catalogue M66
-# buys at BOUGHT and renews on M44's anchor; alone, its renewal would fall ~10 days after the
-# run and it would come out ACTIVE. So it buys at ANCHOR_BUY itself: R lands inside the run,
-# after FAILING has moved it onto the declining card.
+# M66 on a payer of its own (2026-12-11): both modules suspended, for one tester. Bought at
+# BOUGHT, alone, its renewal would fall ~10 days after the run and it would come out ACTIVE.
+# So it buys at ANCHOR_BUY itself, as catalogue M66 now does: R lands inside the run, after
+# FAILING has moved it onto the declining card.
 SUSPENDED = [
     (_frame_name("M66"), [
         ("buy", PC, ANCHOR_BUY), ("buy", PR, ANCHOR_BUY),
@@ -938,9 +954,15 @@ SCRIPTS = {
     # like a run that worked until ``--teardown`` deletes them. ``_check_tag_owner`` refuses
     # that at runtime now. Before it, this comment was the only guard.
     "catalogue": {
-        "label": "The 05·A catalogue — one company per module-status combination",
+        "label": "The 05·A catalogue — one company per module-status combination, on the "
+                 "working card (its Suspended frames are catalogue-failed's)",
         "tag": "",
-        "scenarios": CATALOGUE,
+        "scenarios": CATALOGUE_WORKING,
+    },
+    "catalogue-failed": {
+        "label": "The 05·A catalogue's Suspended frames, on their own payer's declining card",
+        "tag": "",
+        "scenarios": CATALOGUE_FAILING,
     },
     "suspended": {
         "label": "M66 + S55 - both modules suspended (S55 then cancelled), on their own payer",
@@ -1130,6 +1152,12 @@ def _check_scripts() -> None:
     for key, script in SCRIPTS.items():
         _check_script(key, script["scenarios"])
     _check_catalogue(CATALOGUE, UNREACHABLE_05A)
+    # Each half of the catalogue is a payer of its own, so each needs its OWN anchor: a buy at
+    # ANCHOR_BUY. Without one, the failing half renews after the run and nothing declines.
+    for key, half in (("catalogue", CATALOGUE_WORKING), ("catalogue-failed", CATALOGUE_FAILING)):
+        if not any(kind == "buy" and when == ANCHOR_BUY
+                   for _name, script in half for kind, _code, when in script):
+            raise SystemExit(f"{key}: no buy at ANCHOR_BUY, so its renewal misses the run")
     # L2 is a card fixed AFTER Stripe gave up on the invoice and BEFORE dunning does: the
     # renewal plus nine retries are the ten declines, and the last retry is day 13 after it.
     last_retry = EDGE_RENEWAL_DAY + 13

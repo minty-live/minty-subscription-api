@@ -83,15 +83,51 @@ def test_a_card_change_before_any_purchase_is_refused():
 
 
 def test_both_billing_accounts_are_named_for_what_happens_to_them():
-    # Unnamed, an account reads as its payer, so the two read the same in the 08-A picker.
-    renames = {
-        name.split(" ", 1)[0]: code
-        for name, script in rs.CATALOGUE
-        for kind, code, _when in script
-        if kind == "rename"
-    }
-    assert renames == {"M44": rs.WORKING_ACCOUNT, "M66": rs.FAILING_ACCOUNT}
+    # Unnamed, an account reads as its payer. One account per payer: the working half names
+    # its account Success, the failing half Failed.
+    def renames(half):
+        return {
+            name.split(" ", 1)[0]: code
+            for name, script in half
+            for kind, code, _when in script
+            if kind == "rename"
+        }
+
+    assert renames(rs.CATALOGUE_WORKING) == {"M44": rs.WORKING_ACCOUNT}
+    assert renames(rs.CATALOGUE_FAILING) == {"M66": rs.FAILING_ACCOUNT}
     assert (rs.WORKING_ACCOUNT, rs.FAILING_ACCOUNT) == ("Success", "Failed")
+
+
+def test_the_catalogue_is_split_across_two_payers_by_the_declining_card():
+    # One billing account per payer (the owner, 2026-12-12): a company moved onto the declining
+    # card takes the payer's only account with it, so the Suspended frames are seeded for a
+    # payer of their own (the user, 2026-12-12) and the Active ones stay Active.
+    working = {name.split(" ", 1)[0] for name, _s in rs.CATALOGUE_WORKING}
+    failing = {name.split(" ", 1)[0] for name, _s in rs.CATALOGUE_FAILING}
+    assert failing == {"M16", "M36", "M56", "M61", "M63", "M65", "M66", "N26a", "N62b"}
+    assert working.isdisjoint(failing)
+    assert working | failing == {name.split(" ", 1)[0] for name, _s in rs.CATALOGUE}
+    assert len(rs.CATALOGUE_WORKING) + len(rs.CATALOGUE_FAILING) == len(rs.CATALOGUE) == 38
+    assert not any(rs._declines(code) for _n, s in rs.CATALOGUE_WORKING for k, code, _w in s
+                   if k in ("recard", "nominate"))
+    assert rs.SCRIPTS["catalogue"]["scenarios"] is rs.CATALOGUE_WORKING
+    assert rs.SCRIPTS["catalogue-failed"]["scenarios"] is rs.CATALOGUE_FAILING
+
+
+@pytest.mark.parametrize("half", ["CATALOGUE_WORKING", "CATALOGUE_FAILING"])
+def test_each_half_of_the_catalogue_has_its_own_anchor(half):
+    # Alone, a payer renews a month after ITS first charge: a half with no buy at ANCHOR_BUY
+    # renews after the run, so its declining card is never charged and nothing is suspended.
+    script = [event for _name, events in getattr(rs, half) for event in events]
+    assert ("buy", rs.PC, rs.ANCHOR_BUY) in script or ("buy", rs.PR, rs.ANCHOR_BUY) in script
+
+
+def test_a_failing_half_without_its_anchor_is_refused(monkeypatch):
+    late = [(name, [(k, c, rs.BOUGHT if k == "buy" else w) for k, c, w in script])
+            for name, script in rs.CATALOGUE_FAILING]
+    monkeypatch.setattr(rs, "CATALOGUE_FAILING", late)
+    with pytest.raises(SystemExit, match="catalogue-failed: no buy at ANCHOR_BUY"):
+        rs._check_scripts()
 
 
 def test_a_rename_before_the_company_moves_is_refused():
@@ -127,7 +163,8 @@ def test_a_declining_account_default_is_refused():
 
 
 @pytest.mark.parametrize(
-    "shape", ["LIFECYCLE", "LIFECYCLE_SPLIT", "L1_GIVES_UP", "L2_REFRESHED", "CATALOGUE"],
+    "shape",
+    ["LIFECYCLE", "LIFECYCLE_SPLIT", "L1_GIVES_UP", "L2_REFRESHED", "CATALOGUE_FAILING"],
 )
 def test_every_shape_meant_to_fail_puts_a_declining_card_under_a_group(shape):
     script = [event for _name, events in getattr(rs, shape) for event in events]
