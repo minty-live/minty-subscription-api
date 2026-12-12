@@ -37,9 +37,9 @@ Three of the shapes carry the bulk of the work:
 
   the catalogue   Figma 05·A — one company per module-status combination the Subscription
                   Summary draws (38 of its 48 frames; ``UNREACHABLE_05A`` says why the
-                  other ten are not here), each named for its frame ("M44 Nexora Health
-                  Limited"). Seven and a half weeks, and faithful for about eight days
-                  after the run: its suspended companies lapse then.
+                  other ten are not here), each named for its frame and its state
+                  ("M44 PC Active · PR Active"). Seven and a half weeks, and faithful
+                  for about eight days after the run: its suspended companies lapse then.
   the lifecycle   Scenario 1 — four companies living four months on one account: trials
                   that convert and trials that lapse, a module added mid-period,
                   cancellations, monthly renewals, and a card that starts declining and is
@@ -294,7 +294,7 @@ EVENT_CODES = {
 # 5 CANCELLATION_PENDING, 6 SUSPENDED. M11..M66 are the 36 cells with every trial
 # UNCONFIRMED; the N-frames are a trial CONFIRMED (billing consent given, so it will
 # convert) — a is Petty Cash's trial, b is Payment Request's. Each company is named for its
-# frame and for the company the design draws in it, so the list, the report and the design
+# frame and the state it seeds (``_frame_name``), so the list, the report and the design
 # read against each other. Section 05·B (every tick / untick) needs no rows of its own: each
 # of its frames is one of these states after a click.
 #
@@ -326,92 +326,112 @@ FAILING_CARD = f"F:{CARD_FAIL}"   # ONE card for every suspended company: one in
 WORKING_ACCOUNT = "Success"
 FAILING_ACCOUNT = "Failed"
 
+# Each company is named for the state it seeds (the user, 2026-12-11): "M44 PC Active · PR
+# Active", built from the frame code so a name can never disagree with its frame. The code
+# still leads, so the list reads against Figma 05·A; the design's company names are dropped.
+_STATES = {
+    "1": "Not started", "2": "Trial", "3": "Trial expired", "4": "Active",
+    "5": "Cancelling", "6": "Suspended",
+}
+
+
+def _frame_name(frame: str) -> str:
+    """``"N23a"`` -> ``"N23a PC Trial confirmed · PR Trial expired"``. An N-frame's letter
+    says which trial is confirmed: a = Petty Cash's, b = Payment Request's."""
+    pc, pr = (_STATES[digit] for digit in frame[1:3])
+    if frame.endswith("a"):
+        pc = "Trial confirmed"
+    elif frame.endswith("b"):
+        pr = "Trial confirmed"
+    return f"{frame} PC {pc} · PR {pr}"
+
+
 CATALOGUE = [
     # Nothing started. `--setup` creates the company and that is all it has, which is the
     # state: no module row and no gate. It never appears in the payer's LIST (that is built
     # from module rows) — open it from its module settings page.
-    ("M11 Harbour & Vine Limited", []),
-    ("M12 Kestrel Foods Limited", [("trial", PR, RUNNING)]),
-    ("M13 Mino Market Limited", [("trial", PR, LAPSED)]),
-    ("M14 Lantern Bay Limited", [("buy", PR, BOUGHT)]),
-    ("M15 Orchid Lane Limited", [("buy", PR, BOUGHT), ("cancel", PR, CANCELLED)]),
-    ("M16 Willow Court Limited", [("buy", PR, BOUGHT), ("nominate", FAILING_CARD, FAILING)]),
-    ("M21 Ashcroft Limited", [("trial", PC, RUNNING)]),
-    ("M22 Pier 9 Trading Limited", [("trial", PC, RUNNING), ("trial", PR, RUNNING)]),
-    ("M23 Quarry Hill Limited", [("trial", PR, LAPSED), ("trial", PC, RUNNING)]),
-    ("M31 Beacon Hill Limited", [("trial", PC, LAPSED)]),
-    ("M32 Cobblestone Limited", [("trial", PC, LAPSED), ("trial", PR, RUNNING)]),
-    ("M33 Ember & Co Limited", [("trial", PC, LAPSED), ("trial", PR, LAPSED)]),
-    ("M34 Thread & Craft Limited", [("trial", PC, LAPSED), ("buy", PR, AFTER_LAPSE)]),
-    ("M35 Saltwater Studio Limited", [
+    (_frame_name("M11"), []),
+    (_frame_name("M12"), [("trial", PR, RUNNING)]),
+    (_frame_name("M13"), [("trial", PR, LAPSED)]),
+    (_frame_name("M14"), [("buy", PR, BOUGHT)]),
+    (_frame_name("M15"), [("buy", PR, BOUGHT), ("cancel", PR, CANCELLED)]),
+    (_frame_name("M16"), [("buy", PR, BOUGHT), ("nominate", FAILING_CARD, FAILING)]),
+    (_frame_name("M21"), [("trial", PC, RUNNING)]),
+    (_frame_name("M22"), [("trial", PC, RUNNING), ("trial", PR, RUNNING)]),
+    (_frame_name("M23"), [("trial", PR, LAPSED), ("trial", PC, RUNNING)]),
+    (_frame_name("M31"), [("trial", PC, LAPSED)]),
+    (_frame_name("M32"), [("trial", PC, LAPSED), ("trial", PR, RUNNING)]),
+    (_frame_name("M33"), [("trial", PC, LAPSED), ("trial", PR, LAPSED)]),
+    (_frame_name("M34"), [("trial", PC, LAPSED), ("buy", PR, AFTER_LAPSE)]),
+    (_frame_name("M35"), [
         ("trial", PC, LAPSED), ("buy", PR, AFTER_LAPSE), ("cancel", PR, CANCELLED),
     ]),
-    ("M36 Copperline Limited", [
+    (_frame_name("M36"), [
         ("trial", PC, LAPSED), ("buy", PR, AFTER_LAPSE), ("nominate", FAILING_CARD, FAILING),
     ]),
-    ("M41 Driftwood Limited", [("buy", PC, BOUGHT)]),
-    ("M43 Fernbank Limited", [("trial", PR, LAPSED), ("buy", PC, AFTER_LAPSE)]),
+    (_frame_name("M41"), [("buy", PC, BOUGHT)]),
+    (_frame_name("M43"), [("trial", PR, LAPSED), ("buy", PC, AFTER_LAPSE)]),
     # THE ANCHOR. Payment Request sorts first, so it is the account's first charge (280)
     # and Petty Cash then swaps the company to the bundle (a 120 change). The billing
     # account those buys open is the one every working company joins.
-    ("M44 Nexora Health Limited", [
+    (_frame_name("M44"), [
         ("buy", PC, ANCHOR_BUY), ("buy", PR, ANCHOR_BUY),
         ("rename", WORKING_ACCOUNT, ANCHOR_BUY),
     ]),
-    ("M45 Solera Group Limited", [
+    (_frame_name("M45"), [
         ("buy", PC, BOUGHT), ("buy", PR, BOUGHT), ("cancel", PR, CANCELLED),
     ]),
-    ("M51 Glasswater Limited", [("buy", PC, BOUGHT), ("cancel", PC, CANCELLED)]),
-    ("M53 Ironvale Limited", [
+    (_frame_name("M51"), [("buy", PC, BOUGHT), ("cancel", PC, CANCELLED)]),
+    (_frame_name("M53"), [
         ("trial", PR, LAPSED), ("buy", PC, AFTER_LAPSE), ("cancel", PC, CANCELLED),
     ]),
-    ("M54 Juniper Row Limited", [
+    (_frame_name("M54"), [
         ("buy", PC, BOUGHT), ("buy", PR, BOUGHT), ("cancel", PC, CANCELLED),
     ]),
-    ("M55 Tidal Works Limited", [
+    (_frame_name("M55"), [
         ("buy", PC, BOUGHT), ("buy", PR, BOUGHT),
         ("cancel", PC, CANCELLED), ("cancel", PR, CANCELLED),
     ]),
     # Cancelled BEFORE the card fails, the order the UI allows (a past-due module offers
     # only Reactivate). The extension rides the declined invoice.
-    ("M56 Northgate Limited", [
+    (_frame_name("M56"), [
         ("buy", PC, BOUGHT), ("buy", PR, BOUGHT), ("cancel", PC, CANCELLED),
         ("nominate", FAILING_CARD, FAILING),
     ]),
-    ("M61 Kingsmead Limited", [("buy", PC, BOUGHT), ("nominate", FAILING_CARD, FAILING)]),
-    ("M63 Meadowfield Limited", [
+    (_frame_name("M61"), [("buy", PC, BOUGHT), ("nominate", FAILING_CARD, FAILING)]),
+    (_frame_name("M63"), [
         ("trial", PR, LAPSED), ("buy", PC, AFTER_LAPSE), ("nominate", FAILING_CARD, FAILING),
     ]),
-    ("M65 Oakhaven Limited", [
+    (_frame_name("M65"), [
         ("buy", PC, BOUGHT), ("buy", PR, BOUGHT), ("cancel", PR, CANCELLED),
         ("nominate", FAILING_CARD, FAILING),
     ]),
-    ("M66 Halcyon Labs Limited", [
+    (_frame_name("M66"), [
         ("buy", PC, BOUGHT), ("buy", PR, BOUGHT), ("nominate", FAILING_CARD, FAILING),
         ("rename", FAILING_ACCOUNT, FAILING),
     ]),
-    ("N12b Rosewood Limited", [("trial", PR, RUNNING), ("consent", "-", CONSENTED)]),
-    ("N21a Silverbrook Limited", [("trial", PC, RUNNING), ("consent", "-", CONSENTED)]),
-    ("N23a Vantage Point Limited", [
+    (_frame_name("N12b"), [("trial", PR, RUNNING), ("consent", "-", CONSENTED)]),
+    (_frame_name("N21a"), [("trial", PC, RUNNING), ("consent", "-", CONSENTED)]),
+    (_frame_name("N23a"), [
         ("trial", PR, LAPSED), ("trial", PC, RUNNING), ("consent", "-", CONSENTED),
     ]),
     # No consent event on these: the buy records it, and consent is per ENTITY — which is
     # exactly why their M-twins (M24, M42, ...) cannot be lived at all.
-    ("N24a Westbay Limited", [("buy", PR, BOUGHT), ("trial", PC, RUNNING)]),
-    ("N25a Yardley Limited", [
+    (_frame_name("N24a"), [("buy", PR, BOUGHT), ("trial", PC, RUNNING)]),
+    (_frame_name("N25a"), [
         ("buy", PR, BOUGHT), ("trial", PC, RUNNING), ("cancel", PR, CANCELLED),
     ]),
-    ("N26a Zephyr Lane Limited", [
+    (_frame_name("N26a"), [
         ("buy", PR, BOUGHT), ("trial", PC, RUNNING), ("nominate", FAILING_CARD, FAILING),
     ]),
-    ("N32b Amberton Limited", [
+    (_frame_name("N32b"), [
         ("trial", PC, LAPSED), ("trial", PR, RUNNING), ("consent", "-", CONSENTED),
     ]),
-    ("N42b Birchwood Limited", [("buy", PC, BOUGHT), ("trial", PR, RUNNING)]),
-    ("N52b Cedarcroft Limited", [
+    (_frame_name("N42b"), [("buy", PC, BOUGHT), ("trial", PR, RUNNING)]),
+    (_frame_name("N52b"), [
         ("buy", PC, BOUGHT), ("trial", PR, RUNNING), ("cancel", PC, CANCELLED),
     ]),
-    ("N62b Dunmore Limited", [
+    (_frame_name("N62b"), [
         ("buy", PC, BOUGHT), ("trial", PR, RUNNING), ("nominate", FAILING_CARD, FAILING),
     ]),
 ]
@@ -449,7 +469,7 @@ UNREACHABLE_05A = {
 # run and it would come out ACTIVE. So it buys at ANCHOR_BUY itself: R lands inside the run,
 # after FAILING has moved it onto the declining card.
 SUSPENDED = [
-    ("M66 Halcyon Labs Limited", [
+    (_frame_name("M66"), [
         ("buy", PC, ANCHOR_BUY), ("buy", PR, ANCHOR_BUY),
         ("nominate", FAILING_CARD, FAILING), ("rename", FAILING_ACCOUNT, FAILING),
     ]),
@@ -765,7 +785,7 @@ def retag(scenarios: list, old: str, new: str) -> list:
 
     Two naming forms, and this handles both without being told which. The lifecycle and
     edge scenarios carry their tag in the name already ("S1 Steady Co", "L1 Doomed Co"),
-    so the first token is swapped. The catalogue's names do not ("M44 Nexora Health Limited") —
+    so the first token is swapped. The catalogue's names do not ("M44 PC Active · PR Active") —
     nothing matches, they pass through, and `_clone_name` prefixes the run's tag at seed
     time instead. Which is why the tag alone re-points a catalogue run and the two
     hand-written helpers this replaced were never actually doing different things.
@@ -890,7 +910,7 @@ SCRIPTS = {
     # ``_clone_name`` prefixes whatever ``--tag`` gives it.
     #
     # A TAG IS ONLY FREE TO USE WHILE NOTHING IS SEEDED UNDER IT. It is baked into every
-    # entity NAME a run has already created ("Digitalisation - M44 Nexora Health Limited",
+    # entity NAME a run has already created ("Digitalisation - M44 PC Active · PR Active",
     # "A1 Steady Co"), and ``_entities`` matches on name, NOT on payer — so a tag already in
     # use makes a run ADOPT the other payer's companies and seed nothing, which looks exactly
     # like a run that worked until ``--teardown`` deletes them. ``_check_tag_owner`` refuses

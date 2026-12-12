@@ -200,3 +200,17 @@ def test_the_daily_jobs_see_this_runs_trials_that_have_no_payer(monkeypatch):
         assert [r.entity_id for r in store.trials_ending_between(None, None)] == [ours, ours]
         assert store.groups_in_dunning() == [groups[0]]
     assert store.due_trials(None) == rows
+
+
+def test_each_company_is_named_for_the_state_it_seeds():
+    # Named "<frame> PC <state> · PR <state>" (the user, 2026-12-11), from the frame code, so a
+    # tester reads the state off the entity list; the frame code still leads, for Figma 05·A.
+    names = {name.split(" ", 1)[0]: name for name, _script in rs.CATALOGUE}
+    assert names["M11"] == "M11 PC Not started · PR Not started"
+    assert names["M44"] == "M44 PC Active · PR Active"
+    assert names["M16"] == "M16 PC Not started · PR Suspended"
+    assert names["M35"] == "M35 PC Trial expired · PR Cancelling"
+    assert names["N23a"] == "N23a PC Trial confirmed · PR Trial expired"
+    assert names["N62b"] == "N62b PC Suspended · PR Trial confirmed"
+    assert [name for name, _s in rs.SUSPENDED] == ["M66 PC Suspended · PR Suspended"]
+    assert all(len(name) <= 60 for name in names.values())
