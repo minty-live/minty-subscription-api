@@ -35,7 +35,8 @@ def _doc(**overrides) -> InvoiceDocument:
     doc = InvoiceDocument(
         invoice_id="00000000-0000-0000-0000-00000000a09a",
         reference="#13512413",
-        bill_date="14 Sep 2026",
+        invoice_date="14 Sep 2026",
+        paid_date="16 Sep 2026",
         bill_to_name="Company A Limited",
         bill_to_address=("Unit 10, 1/F", "ABC Building", "2 ABC Street", "Quarry Bay, Hong Kong"),
         bill_to_email="billing@companyalimited.com",
@@ -94,11 +95,14 @@ def test_the_page_is_drawn_where_the_frame_draws_it():
     logo = next(m for m in marks if m.kind == "image")
     assert (logo.x, logo.y, logo.width, logo.text) == (646, 57, 78, "minty-logo.svg")
 
-    for label, x, top in (("Bill to", 55, 194), ("Invoice #", 457, 194), ("Bill Date", 457, 244)):
+    for label, x, top in (("Bill to", 55, 194), ("Invoice #", 457, 194),
+                          ("Invoice Date", 457, 244), ("Paid Date", 457, 294)):
         mark = _text(marks, label)
         assert (mark.x, _top(mark)) == (x, pytest.approx(top)), label
-    bill_date = _text(marks, "14 Sep 2026")
-    assert bill_date.x + bill_date.width == pytest.approx(RIGHT)
+    for value, top in (("14 Sep 2026", 244), ("16 Sep 2026", 294)):
+        mark = _text(marks, value)
+        assert (mark.x + mark.width, _top(mark)) == (pytest.approx(RIGHT), pytest.approx(top))
+    assert not [m for m in marks if m.text in ("Bill Date", "Due immediately")]
     assert _top(_text(marks, "Company A Limited")) == pytest.approx(244)
     address = _text(marks, "Unit 10, 1/F")
     assert (_top(address), address.size, address.color) == (pytest.approx(293), 12, (0x6B, 0x73, 0x80))
@@ -128,6 +132,23 @@ def test_the_page_is_drawn_where_the_frame_draws_it():
     assert (footer.x, _top(footer)) == (52, pytest.approx(1039))
     mailbox = _text(marks, "billing@dailyminty.com")
     assert mailbox.color == (0x2E, 0x9B, 0x9B)
+
+
+def test_an_unpaid_invoice_says_due_immediately_where_the_paid_date_would_be():
+    _data, marks = invoice_pdf.render(_doc(paid_date="", due_text="Due immediately"))
+
+    due = _text(marks, "Due immediately")
+    assert (due.x + due.width, _top(due), due.size) == (pytest.approx(RIGHT), pytest.approx(294), 14)
+    assert due.color == (0xB4, 0x23, 0x18)  # the danger ink, as the billing page draws it
+    assert not [m for m in marks if m.text == "Paid Date"]
+
+
+def test_the_note_names_the_invoice_date():
+    _data, marks = invoice_pdf.render(_doc())
+
+    note = " ".join(m.text for m in marks if m.kind == "text" and m.color == (0x6B, 0x73, 0x80))
+    assert "invoice date stated above" in note
+    assert "bill date" not in note
 
 
 def test_each_company_sits_under_its_plan_with_its_figure_in_the_inner_column():

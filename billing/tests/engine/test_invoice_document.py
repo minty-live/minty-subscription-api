@@ -10,6 +10,8 @@ What is pinned (the user's decisions, 2026-09-29):
   gateway actually sent.
 * **It never disagrees with the charge.** Lines that do not add up to the invoice's total are
   refused, loudly; an invoice that is no document (never sent, a draft, void) is refused.
+* **The dates** (the user, 2026-12-12): the Invoice Date and a paid invoice's Paid Date are the
+  days the invoice list shows; an unpaid one says "Due immediately" instead of a Paid Date.
 """
 
 # Amounts: owner 2026-10-21 - the ISO code, a space, always the currency's places ("HKD 400.00"),
@@ -372,7 +374,7 @@ def test_an_address_that_cannot_be_read_is_refused_never_printed_blank(app, monk
         _document(payer, invoice)
 
 
-def test_the_bill_date_is_the_date_the_invoice_list_shows(app, monkeypatch):
+def test_the_invoice_date_is_the_date_the_invoice_list_shows(app, monkeypatch):
     from minty_db.models import SubscriptionInvoice
 
     from billing.services import portal
@@ -389,7 +391,59 @@ def test_the_bill_date_is_the_date_the_invoice_list_shows(app, monkeypatch):
     doc = _document(payer, invoice)
 
     listed = portal.build_payer_invoices(payer.id)["invoices"][0]
-    assert doc.bill_date == listed["date"] == "14 Sep 2026"
+    assert doc.invoice_date == listed["date"] == "14 Sep 2026"
+
+
+def test_a_paid_invoice_prints_the_paid_date_the_invoice_list_shows(app, monkeypatch):
+    from minty_db.models import SubscriptionInvoice
+
+    from billing.services import portal
+
+    _hkd()
+    payer = _payer()
+    _wallet(monkeypatch, ("pm_charged", ADDRESS))
+    invoice = _invoice(payer, total=28000, billing_group_id=_account(payer).id)
+    SubscriptionInvoice.objects.filter(id=invoice.id).update(
+        issued_at=datetime(2026, 9, 14, 3, tzinfo=UTC),
+        paid_at=datetime(2026, 9, 16, 3, tzinfo=UTC),
+    )
+    _lines(invoice, (_entity(None, "Acme Ltd"), "Petty Cash", 28000, "full", None))
+
+    doc = _document(payer, invoice)
+
+    listed = portal.build_payer_invoices(payer.id)["invoices"][0]
+    assert doc.paid_date == listed["paid"] == "16 Sep 2026"
+    assert doc.due_text == ""
+
+
+@pytest.mark.parametrize("status", ["open", "uncollectible"])
+def test_an_unpaid_invoice_is_due_immediately_with_no_paid_date(app, monkeypatch, status):
+    _hkd()
+    payer = _payer()
+    _wallet(monkeypatch, ("pm_charged", ADDRESS))
+    invoice = _invoice(payer, total=28000, status=status, billing_group_id=_account(payer).id)
+    _lines(invoice, (_entity(None, "Acme Ltd"), "Petty Cash", 28000, "full", None))
+
+    doc = _document(payer, invoice)
+
+    assert (doc.paid_date, doc.due_text) == ("", "Due immediately")
+
+
+def test_a_paid_invoice_without_its_paid_moment_is_logged_never_given_a_made_up_date(
+    app, monkeypatch, caplog
+):
+    _hkd()
+    payer = _payer()
+    _wallet(monkeypatch, ("pm_charged", ADDRESS))
+    invoice = _invoice(payer, total=28000, billing_group_id=_account(payer).id)  # no paid_at
+    _lines(invoice, (_entity(None, "Acme Ltd"), "Petty Cash", 28000, "full", None))
+
+    with caplog.at_level(logging.ERROR, logger="billing-api"):
+        doc = _document(payer, invoice)
+
+    assert (doc.paid_date, doc.due_text) == ("", "")
+    messages = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
+    assert any(str(invoice.id) in message and "paid" in message for message in messages)
 
 
 # --- never a document that disagrees -----------------------------------------------------

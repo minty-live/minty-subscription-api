@@ -1042,7 +1042,7 @@ def _reference(invoice) -> str:
 
 def _issued(invoice):
     """When an invoice was issued: finalized, else created. The list's date and the PDF's
-    Bill Date both read this, so the two can never name different days."""
+    Invoice Date both read this, so the two can never name different days."""
     return invoice.issued_at or invoice.created_at
 
 

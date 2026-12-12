@@ -59,12 +59,13 @@ HEAD = (0x16, 0x20, 0x2E)    # "Description" / "Amount (HKD)"
 TEAL = (0x4F, 0xC7, 0xC7)    # the total
 LINK = (0x2E, 0x9B, 0x9B)    # the footer's mailbox
 RULE = (0xEE, 0xF1, 0xF4)
+DANGER = (0xB4, 0x23, 0x18)  # "Due immediately": the danger ink, as 08-B draws it (user, 12-12)
 
 # Geometry, px.
 LEFT = 55
 RIGHT = 716                   # every figure's right edge
 RULE_RIGHT = 734
-LABEL_X = 457                 # "Invoice #", "Bill Date"
+LABEL_X = 457                 # "Invoice #", "Invoice Date", "Paid Date"
 BILL_TO_WIDTH = LABEL_X - 24 - LEFT
 VALUE_GAP = 16                # the least space between a label and its value
 MIN_VALUE_SIZE = 11           # the Invoice # shrinks to fit, this far and no further
@@ -81,7 +82,9 @@ FLOW_BOTTOM = FOOTER_TOP - 32  # nothing that flows goes below this
 
 # Vertical rhythm, px, measured off the frame.
 TITLE_TOP = 57
-LABEL_TOPS = (194, 244)       # "Invoice #" / "Bill Date" (and "Bill to", the name)
+# "Invoice #" / "Invoice Date" (and "Bill to", the name) / "Paid Date" or "Due immediately" -
+# the third on the frame's 50px rhythm (the user, 2026-12-12).
+LABEL_TOPS = (194, 244, 294)
 NAME_TO_ADDRESS = 32          # 261 -> 293
 ADDRESS_TO_EMAIL = 27         # 353 -> 380
 BILL_TO_TO_TABLE = 44         # 395 -> 439
@@ -206,8 +209,13 @@ def _draw_header(canvas: _Canvas, doc: InvoiceDocument) -> None:
     canvas.image(LOGO, 646, TITLE_TOP, 78)
 
     canvas.text(LEFT, LABEL_TOPS[0], "Bill to", BOLD)
-    for top, label, value in ((LABEL_TOPS[0], "Invoice #", doc.reference),
-                              (LABEL_TOPS[1], "Bill Date", doc.bill_date)):
+    rows = [(LABEL_TOPS[0], "Invoice #", doc.reference),
+            (LABEL_TOPS[1], "Invoice Date", doc.invoice_date)]
+    if doc.paid_date:
+        rows.append((LABEL_TOPS[2], "Paid Date", doc.paid_date))
+    elif doc.due_text:
+        canvas.text(RIGHT, LABEL_TOPS[2], doc.due_text, color=DANGER, right=True)
+    for top, label, value in rows:
         label_width = canvas.text(LABEL_X, top, label, BOLD)
         # A Stripe id is ~214px at 14px and the frame leaves ~180: shrink it to fit on the
         # label's baseline rather than run it into the label.
@@ -362,7 +370,7 @@ def _cmap(path: str) -> frozenset[int]:
 
 def _dynamic_texts(doc: InvoiceDocument) -> list[str]:
     """Every string on the page that the invoice supplies (the rest is fixed copy)."""
-    texts = [doc.reference, doc.bill_date, doc.bill_to_name, doc.bill_to_email,
+    texts = [doc.reference, doc.invoice_date, doc.paid_date, doc.bill_to_name, doc.bill_to_email,
              doc.amount_header, doc.total, *doc.bill_to_address]
     for group in doc.groups:
         texts += [group.label, group.amount]

@@ -19,8 +19,11 @@ WHAT IT SAYS (the user's decisions, 2026-09-29):
   words (``billing.line_description`` is the text the gateway sent) minus the plan its heading
   already names — "Company F Limited - Petty Cash (access after cancellation)" is printed as
   "Company F Limited (access after cancellation)" under "Petty cash module only".
-* **Footer** — the Terms' address with the billing mailbox, and a note that says "bill date"
+* **Footer** — the Terms' address with the billing mailbox, and a note that says "invoice date"
   because 09-A prints no due date.
+* **Dates** (the user, 2026-12-12) — the Invoice Date (``portal._issued``, the list's date);
+  under it a paid invoice's Paid Date (the list's paid day), or "Due immediately" for one still
+  unpaid (open, or uncollectible after a failed charge) — the hub's word for a bill owed now.
 """
 
 from __future__ import annotations
@@ -49,8 +52,11 @@ SELLER_LINE = "Daily Minty Limited, Unit 30, 5/F, 657 King’s Road, Quarry Bay,
 CONTACT_EMAIL = "billing@dailyminty.com"
 NOTE = (
     "The amount due will be debited from the payment details you have provided to us on or "
-    "after the bill date stated above."
+    "after the invoice date stated above."
 )
+#: Printed where a paid invoice's Paid Date goes, on an invoice still unpaid.
+DUE_IMMEDIATELY = "Due immediately"
+UNPAID_STATUSES = frozenset({"open", "uncollectible"})
 
 
 class NoDocument(Exception):
@@ -90,7 +96,7 @@ class PlanGroup:
 class InvoiceDocument:
     invoice_id: str
     reference: str                   # the Invoice # column's string (``portal._reference``)
-    bill_date: str                   # "14 Sep 2026" — the list's date for this invoice
+    invoice_date: str                # "14 Sep 2026" — the list's date for this invoice
     bill_to_name: str
     bill_to_address: tuple[str, ...]
     bill_to_email: str
@@ -98,6 +104,8 @@ class InvoiceDocument:
     groups: tuple[PlanGroup, ...]
     total: str
     total_minor: int
+    paid_date: str = ""              # "16 Sep 2026" — a paid invoice's; else ""
+    due_text: str = ""               # DUE_IMMEDIATELY on an unpaid invoice; else ""
     note: str = NOTE
     seller_line: str = SELLER_LINE
     contact_email: str = CONTACT_EMAIL
@@ -141,11 +149,21 @@ def build_invoice_document(user_id, invoice_id) -> InvoiceDocument | None:
         )
         raise TotalMismatch(f"invoice {invoice.id}: lines {lines_total} != total {invoice.total}")
 
+    status = (invoice.status or "").lower()
+    paid_date = (portal._fmt(invoice.paid_at) or "") if status == "paid" else ""
+    if status == "paid" and not paid_date:
+        logger.error(
+            "invoice pdf: invoice {} is paid but has no paid_at; its Paid Date is left out",
+            invoice.id,
+        )
+
     name, address, email = _bill_to(user_id, invoice)
     return InvoiceDocument(
         invoice_id=str(invoice.id),
         reference=portal._reference(invoice),
-        bill_date=portal._fmt(portal._issued(invoice)) or "",
+        invoice_date=portal._fmt(portal._issued(invoice)) or "",
+        paid_date=paid_date,
+        due_text=DUE_IMMEDIATELY if status in UNPAID_STATUSES else "",
         bill_to_name=name,
         bill_to_address=address,
         bill_to_email=email,
