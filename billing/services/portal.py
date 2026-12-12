@@ -197,6 +197,47 @@ def next_bill_for_account(user_id, group_id, anchor, when) -> dict | None:
     }
 
 
+def failed_bills_by_account(user_id, account_ids) -> dict[str, dict]:
+    """What each billing account's DECLINED invoices still owe - 08-K's "Amount" beside "Due
+    Immediately", in place of the estimate: the account's open and uncollectible invoices
+    (``FAILED_INVOICE_STATUSES``) added up, attributed as the invoice list and dunning
+    attribute them (``invoice_account_id``: one from before accounts is the oldest's).
+
+    ``{account_id: {"amount", "amount_minor", "currency"}}``; an account owing nothing is
+    not in it. One query for the payer. A payer bills in one currency; invoices in two on one
+    account cannot be added, so that account gets no figure and the mismatch is logged.
+    """
+    from minty_db.models import SubscriptionInvoice
+
+    owed: dict[str, dict[str, int]] = {}
+    for invoice in SubscriptionInvoice.objects.filter(
+        payer_user_id=str(user_id), status__in=FAILED_INVOICE_STATUSES
+    ).only("billing_group_id", "currency", "total"):
+        account_id = invoice_account_id(invoice, account_ids)
+        if account_id is None:
+            continue
+        currency = (invoice.currency or "").upper()
+        by_currency = owed.setdefault(account_id, {})
+        by_currency[currency] = by_currency.get(currency, 0) + (invoice.total or 0)
+
+    bills: dict[str, dict] = {}
+    for account_id, by_currency in owed.items():
+        if len(by_currency) != 1:
+            logger.error(
+                "portal: account {} has failed invoices in {} currencies; no failed amount shown",
+                account_id, sorted(by_currency),
+            )
+            continue
+        (currency, total), = by_currency.items()
+        if total > 0:
+            bills[account_id] = {
+                "amount": _money(total, currency),
+                "amount_minor": total,
+                "currency": currency,
+            }
+    return bills
+
+
 def _module_names() -> dict[str, str]:
     """Display name per canonical module code, from the catalog.
 
@@ -1711,7 +1752,9 @@ def build_billing_accounts(user_id, *, countries: bool = False) -> dict:
       nomination outlives a handover as history, and history is not shown);
     * ``in_dunning`` / ``past_due`` — the account's collection clock, and whether anything
       on it is owed (the clock, or any of its companies past due);
-    * ``next_bill`` — what its next renewal will charge, estimated (``next_bill_for_account``).
+    * ``next_bill`` — what its next renewal will charge, estimated (``next_bill_for_account``);
+    * ``failed_bill`` — what its declined invoices still owe, the figure a failed account
+      shows instead of the estimate (``failed_bills_by_account``); null when nothing failed.
 
     ``next_billing`` is the payer's, once: every account renews on the same anchor.
     ``countries`` (the registry) and ``publishable_key`` only when asked — 08-C is the one
@@ -1755,6 +1798,8 @@ def build_billing_accounts(user_id, *, countries: bool = False) -> dict:
 
     now = clock.now()
     window = policy.current().past_due_window_days
+    # Oldest first, as ``groups`` comes: an invoice from before accounts is the oldest's.
+    failed_bills = failed_bills_by_account(user_id, [str(group.id) for group, _ in groups])
     accounts = []
     for group, cards in groups:
         charging = group.stripe_payment_method_id
@@ -1802,6 +1847,7 @@ def build_billing_accounts(user_id, *, countries: bool = False) -> dict:
                 "in_dunning": in_dunning,
                 "past_due": in_dunning or any(c["past_due"] for c in companies),
                 "next_bill": next_bill_for_account(user_id, group.id, anchor, when),
+                "failed_bill": failed_bills.get(str(group.id)),
             }
         )
 

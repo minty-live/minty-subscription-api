@@ -447,6 +447,58 @@ def test_no_cycle_nothing_billing_or_a_failure_means_no_estimate(
     assert result["next_billing"] == "28 Aug 2026"  # the page still answers
 
 
+# --- what failed (08-K "Due Immediately") ---------------------------------------------
+
+
+def _failed_invoice(payer, account, *, total, status="open", currency="HKD", ident="in_f"):
+    """A local invoice row whose charge was declined (``FAILED_INVOICE_STATUSES``)."""
+    import uuid
+
+    from minty_db.models import SubscriptionInvoice
+
+    SubscriptionInvoice(
+        id=uuid.uuid4(),
+        payer_user_id=str(payer.id),
+        billing_group_id=str(account.id) if account is not None else None,
+        external_id=f"{ident}_{uuid.uuid4().hex[:6]}",
+        idempotency_key=f"change-{uuid.uuid4().hex[:8]}",
+        period_start=ANCHOR,
+        period_end=NEXT,
+        currency=currency,
+        total=total,
+        status=status,
+        created_at=ANCHOR,
+    ).save(force_insert=True)
+
+
+def test_the_failed_bill_is_what_the_accounts_declined_invoices_still_owe(
+    app, wallet  # noqa: F811
+):
+    """08-K: a failed account shows what failed, not the estimate - the account's open and
+    uncollectible invoices added up, per ACCOUNT (an invoice from before accounts is the
+    oldest's). Paid, void and draft invoices owe nothing; an account owing nothing has none."""
+    from billing.services import portal
+
+    payer = _payer()
+    first = _open(payer, "pm_a", company="First", age_days=2)
+    second = _open(payer, "pm_b", company="Second", age_days=1)
+    wallet["methods"] = [_card("pm_a"), _card("pm_b", last4="1111")]
+    _failed_invoice(payer, first, total=250000)
+    _failed_invoice(payer, None, total=51334, status="uncollectible")  # before accounts
+    for status in ("paid", "void", "draft"):
+        _failed_invoice(payer, first, total=99900, status=status)
+        _failed_invoice(payer, second, total=99900, status=status)
+
+    result = _read(payer)
+
+    assert _account(result, first.id)["failed_bill"] == {
+        "amount": portal._money(301334, "HKD"),
+        "amount_minor": 301334,
+        "currency": "HKD",
+    }
+    assert _account(result, second.id)["failed_bill"] is None
+
+
 # --- the card an account charges ----------------------------------------------------
 
 
