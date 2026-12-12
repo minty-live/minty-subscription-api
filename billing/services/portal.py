@@ -1837,6 +1837,10 @@ def build_billing_accounts(user_id, *, countries: bool = False) -> dict:
             {
                 "id": str(group.id),
                 "name": account_name(group, payer),
+                # "Bill to" (owner, 2026-12-12): the name on the charged card's billing
+                # details, else the payer - never the account's own label.
+                "bill_to_name": ((charged or {}).get("cardholder") or "").strip()
+                or payer.get("name") or payer.get("email") or "",
                 "billing_company": group.billing_company,
                 "billing_email": group.billing_email,
                 "bill_to_email": sub_store.account_email(

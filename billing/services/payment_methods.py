@@ -744,6 +744,9 @@ def confirm_setup(
         "billing_company": account.billing_company,
         "default_id": account.stripe_payment_method_id,
     }
+    # The charge a past-due payer's change of card made (``_make_the_one_card``): None when
+    # nothing was owed, else ``dunning.retry_now``'s answer.
+    payload["retry"] = getattr(account, "retry", None)
     return payload
 
 
@@ -798,6 +801,76 @@ def confirm_into_account(
 def _account_for_confirm(
     user_id, payment_method, billing_group_id, billing_email, billing_company
 ):
+    """The billing account this confirmed card belongs to, and - one card per subscriber
+    (``store.MULTI_BILLING_ACCOUNTS`` off) - the card it now charges in place of the old one
+    (``_make_the_one_card``)."""
+    account = _pick_account_for_confirm(
+        user_id, payment_method, billing_group_id, billing_email, billing_company
+    )
+    if sub_store.MULTI_BILLING_ACCOUNTS:
+        return account
+    return _make_the_one_card(user_id, account, payment_method)
+
+
+def _make_the_one_card(user_id, account, payment_method):
+    """ONE CARD PER SUBSCRIBER (owner, 2026-12-12): ``payment_method`` REPLACES the card.
+
+    In this order:
+
+    1. it becomes the account's charged card (both halves of the pair) and the Stripe
+       customer's default - every company on the account renews on it from now;
+    2. every other card of the payer is DETACHED at Stripe and taken off the account's shelf,
+       so Minty can never charge it again. Spared: a card another of the payer's accounts
+       still renews companies on (a payer from before the rule, not merged yet) - detaching
+       it would fail every one of those renewals. A detach Stripe refuses RAISES: the switch
+       is already made, so the payer's retry finishes the job;
+    3. an account that is past due (``store.group_is_past_due``) has its unpaid invoice
+       charged to the new card at once (``dunning.retry_now``) - the owner's rule: changing
+       the card is how a past-due subscriber pays. Its outcome rides on ``account.retry``
+       (None when nothing was owed).
+    """
+    account = sub_store.set_group_default_card(account.id, payment_method)
+    customer_id = sub_store.customer_id_for_user(user_id)
+    if customer_id:
+        set_customer_default_payment_method(customer_id, payment_method)
+        renewing_elsewhere = {
+            group.stripe_payment_method_id
+            for group in sub_store.billing_groups_for_payer(user_id)
+            if str(group.id) != str(account.id) and sub_store.entity_ids_in_group(group.id)
+        }
+        for method in list_payment_methods(customer_id):
+            old = method.get("id")
+            if not old or old == payment_method:
+                continue
+            if old in renewing_elsewhere:
+                logger.warning(
+                    "payment methods: payer {} changed card to {}; kept {}, which another "
+                    "of their accounts still renews companies on",
+                    user_id, payment_method, old,
+                )
+                continue
+            detach_payment_method(old)
+            logger.info(
+                "payment methods: payer {} changed card to {}; detached {}",
+                user_id, payment_method, old,
+            )
+    sub_store.drop_other_cards(account.id, keep=payment_method)
+
+    account.retry = None
+    if sub_store.group_is_past_due(account):
+        from billing.services import dunning
+
+        account.retry = dunning.retry_now(user_id, group_id=account.id)
+        logger.info(
+            "payment methods: payer {} changed card while past due; charged it: {}",
+            user_id, account.retry.get("status"),
+        )
+    return account
+
+
+def _pick_account_for_confirm(
+    user_id, payment_method, billing_group_id, billing_email, billing_company
+):
     """The billing account this confirmed card belongs to — never None: ``confirm_setup``
     has already refused a confirm naming no account (``_require_account``).
 
@@ -834,8 +907,9 @@ def _account_for_confirm(
         )
     single = sub_store.single_account_for(user_id)
     if single is not None:
-        # One account per payer: the card joins it, on the shelf (adding is not switching),
-        # and the company/email meant for a new account do not rename it.
+        # One account per payer: the card joins it (and, one card per subscriber, replaces
+        # its card - ``_account_for_confirm``); the company/email meant for a new account do
+        # not rename it.
         logger.info(
             "payment methods: payer {} has one account, {}; {} goes on it",
             user_id, single.id, payment_method,
@@ -1163,6 +1237,12 @@ def remove(user_id, payment_method_id: str, *, account_id=None) -> dict:
     so it is moved rather than left to Stripe to clear. Without ``account_id`` nothing
     here has changed.
     """
+    if not sub_store.MULTI_BILLING_ACCOUNTS:
+        # One card per subscriber: it is changed, never removed (the page offers "Change
+        # card"); the old one is detached then (``_make_the_one_card``).
+        raise PaymentMethodError(
+            "Your card can't be removed. Change the card instead.", status=409
+        )
     customer_id, pm = _owned(user_id, payment_method_id)
     account = account_of(user_id, account_id) if account_id else None
     if account is not None and account.stripe_payment_method_id == payment_method_id:

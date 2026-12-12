@@ -143,3 +143,12 @@ def _no_network(monkeypatch):
     monkeypatch.setattr(requests, "get", _refuse)
     # The Stripe SDK uses its own requests.Session, which the module-level names do not cover.
     monkeypatch.setattr(requests.Session, "request", _refuse)
+
+
+@pytest.fixture
+def multi_accounts(monkeypatch):
+    """Several billing accounts and cards per payer (``store.MULTI_BILLING_ACCOUNTS``), off
+    since 2026-12-12: for the tests that pin that behaviour, kept for later."""
+    from billing.services import store
+
+    monkeypatch.setattr(store, "MULTI_BILLING_ACCOUNTS", True)

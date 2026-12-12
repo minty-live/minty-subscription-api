@@ -334,6 +334,7 @@ def test_another_payers_method_cannot_be_promoted(app, wallet):
     assert wallet["default"] is None
 
 
+@pytest.mark.usefixtures("multi_accounts")
 def test_another_payers_method_cannot_be_detached(app, wallet):
     from billing.services.payment_methods import PaymentMethodError
 
@@ -360,6 +361,7 @@ def test_promoting_a_method_makes_it_the_one_that_charges(app, wallet, db):
 # --- Removing ----------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("multi_accounts")
 def test_the_default_cannot_be_removed_while_another_could_take_over(app, wallet):
     """Stripe clears ``default_payment_method`` on detach, so removing it first leaves an
     account holding cards with none nominated. The message names the fix."""
@@ -391,6 +393,7 @@ def test_the_last_method_cannot_be_removed_while_something_still_bills(app, wall
     assert wallet["detached"] == []
 
 
+@pytest.mark.usefixtures("multi_accounts")
 def test_the_last_method_can_go_when_nothing_is_being_billed(app, wallet):
     """A payer who cancelled everything is entitled to take their card off the account."""
     wallet["methods"] = [_card("pm_1")]
@@ -402,6 +405,7 @@ def test_the_last_method_can_go_when_nothing_is_being_billed(app, wallet):
     assert wallet["detached"] == ["pm_1"]
 
 
+@pytest.mark.usefixtures("multi_accounts")
 def test_a_spare_method_can_always_be_removed(app, wallet):
     wallet["methods"] = [_card("pm_1"), _card("pm_2", last4="1111")]
     wallet["default"] = "pm_1"
@@ -412,6 +416,7 @@ def test_a_spare_method_can_always_be_removed(app, wallet):
     assert wallet["detached"] == ["pm_2"]
 
 
+@pytest.mark.usefixtures("multi_accounts")
 def test_removing_a_spare_never_promotes_a_survivor(app, wallet):
     """Which card an account pays with is the payer's decision. Choosing one for them
     silently is how a company gets charged on a card it did not nominate."""

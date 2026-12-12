@@ -215,8 +215,9 @@ def billing_accounts(request):
         email, _ = validate_identity(billing_email, None, require_both=False)
         account = sub_store.single_account_for(uid)
         if account is not None:
-            # One account per payer: the card joins it, and it answers as itself.
-            sub_store.add_card_to_group(account.id, payment_method)
+            # One account per payer, one card: the card replaces its card, and it answers
+            # as itself.
+            account = payment_methods._make_the_one_card(uid, account, payment_method)
         else:
             account = sub_store.create_billing_account(
                 uid, payment_method, billing_email=email, billing_company=billing_company

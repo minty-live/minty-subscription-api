@@ -1046,6 +1046,7 @@ def test_a_retried_confirm_answers_the_account_it_opened(app, wallet, monkeypatc
     ]
 
 
+@pytest.mark.usefixtures("multi_accounts")
 def test_removing_a_spare_from_an_accounts_page_hands_the_customer_default_over(
     app, wallet  # noqa: F811
 ):
@@ -1066,6 +1067,7 @@ def test_removing_a_spare_from_an_accounts_page_hands_the_customer_default_over(
     assert wallet["detached"] == ["pm_b"]
 
 
+@pytest.mark.usefixtures("multi_accounts")
 def test_an_accounts_own_card_is_refused_in_its_words(app, wallet):  # noqa: F811
     from billing.services.payment_methods import PaymentMethodError
 

@@ -72,8 +72,8 @@ def test_a_second_confirm_puts_the_card_on_the_existing_account(user):
 
     assert account.id == first.id
     assert [a.id for a in _accounts(user)] == [first.id]
-    # On the shelf, not charged: adding a card is not switching to it.
-    assert _cards(first.id) == {"pm_first": True, "pm_second": False}
+    # One card per subscriber: the new card replaces the old one (test_one_card.py).
+    assert _cards(first.id) == {"pm_second": True}
     # The new company/email do not rename the one account.
     account.refresh_from_db()
     assert (account.billing_company, account.billing_email) == ("Acme Ltd", None)
@@ -163,7 +163,7 @@ def test_onboarding_answers_the_existing_account(client, user, owned):
     assert res.json()["id"] == str(first.id)
     assert res.json()["billing_company"] == "Acme Ltd"
     assert [a.id for a in _accounts(user)] == [first.id]
-    assert _cards(first.id) == {"pm_first": True, "pm_second": False}
+    assert _cards(first.id) == {"pm_second": True}
 
 
 def test_with_multi_accounts_onboarding_opens_another(client, user, owned, multi):

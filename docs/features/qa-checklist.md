@@ -47,6 +47,10 @@ Stripe card.
       with `payment_method`) onto a new card, and onboarding's `POST /billing/accounts` all
       leave ONE `payer_billing_group` row - the oldest - with the card on it. A payer with none
       still gets their first.
+- [ ] One card (same switch, 2026-12-12): confirming a second card leaves ONE shelf row, the new
+      card as the account's card and the Stripe customer default, and the old card detached in
+      Stripe; on an account in dunning the open invoice is charged to the new card at once
+      (`confirm` answers `retry`); `payment-methods/remove` is 409.
 - [ ] `authorize-billing` / `billing/authorize` for a company on NO billing account, with no
       `payment_method` given, → 402 "Choose a billing account for this entity." and records no
       consent.

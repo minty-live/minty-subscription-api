@@ -49,6 +49,7 @@ def test_the_list_comes_back_for_the_tokens_own_account(client, user, wallet):  
     assert body["methods"][0]["label"] == "Visa •••• 4242"
 
 
+@pytest.mark.usefixtures("multi_accounts")
 def test_a_refusal_reaches_the_page_with_its_reason(client, user, wallet):  # noqa: F811
     """The 409s are written for the customer and shown verbatim - a bare "failed" here
     would leave them clicking Remove forever."""
@@ -61,6 +62,7 @@ def test_a_refusal_reaches_the_page_with_its_reason(client, user, wallet):  # no
     assert "default" in response.json()["error"]
 
 
+@pytest.mark.usefixtures("multi_accounts")
 def test_a_card_companies_are_billed_to_cannot_be_removed(client, user, wallet):  # noqa: F811
     """The refusal that costs real money if it is missing.
 
