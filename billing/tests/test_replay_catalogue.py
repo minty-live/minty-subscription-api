@@ -167,12 +167,30 @@ def test_the_suspended_shape_is_m66_anchored_on_its_own_buys():
     # after FAILING moved it onto the declining card.
     shape = rs.SCRIPTS["suspended"]
     assert shape["tag"] == ""
-    [(name, script)] = shape["scenarios"]
+    (name, script), _cancelled = shape["scenarios"]
     assert name.startswith("M66 ")
     buys = [when for kind, _code, when in script if kind == "buy"]
     assert len(buys) == 2 and set(buys) == {rs.ANCHOR_BUY}
     assert ("nominate", rs.FAILING_CARD, rs.FAILING) in script
     assert rs.ANCHOR_BUY < rs.FAILING
+
+
+def test_the_suspended_shape_has_a_company_cancelled_while_suspended():
+    # The user, 2026-12-12: a company whose payment failed and whose subscriber then chose to
+    # unsubscribe. Same buys and the same failing card as M66, so the renewal R declines both;
+    # then both modules are cancelled AFTER R, so the row reads "Cancellation in progress"
+    # with the declined amount still owed.
+    (_m66, _), (name, script) = rs.SCRIPTS["suspended"]["scenarios"]
+    assert name.startswith("S55 ")
+    assert [(k, c, w) for k, c, w in script if k == "buy"] == [
+        ("buy", rs.PC, rs.ANCHOR_BUY), ("buy", rs.PR, rs.ANCHOR_BUY),
+    ]
+    assert ("nominate", rs.FAILING_CARD, rs.FAILING) in script
+    assert [(k, c, w) for k, c, w in script if k == "cancel"] == [
+        ("cancel", rs.PC, rs.CANCELLED_SUSPENDED), ("cancel", rs.PR, rs.CANCELLED_SUSPENDED),
+    ]
+    longest_month = 31
+    assert rs.ANCHOR_BUY + longest_month < rs.CANCELLED_SUSPENDED <= 0, "cancelled after R"
 
 
 def test_the_daily_jobs_see_this_runs_trials_that_have_no_payer(monkeypatch):
@@ -212,5 +230,7 @@ def test_each_company_is_named_for_the_state_it_seeds():
     assert names["M35"] == "M35 PC Trial expired · PR Cancelling"
     assert names["N23a"] == "N23a PC Trial confirmed · PR Trial expired"
     assert names["N62b"] == "N62b PC Suspended · PR Trial confirmed"
-    assert [name for name, _s in rs.SUSPENDED] == ["M66 PC Suspended · PR Suspended"]
+    assert [name for name, _s in rs.SUSPENDED] == [
+        "M66 PC Suspended · PR Suspended", "S55 PC + PR Suspended, then cancelled",
+    ]
     assert all(len(name) <= 60 for name in names.values())

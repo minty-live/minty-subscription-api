@@ -319,6 +319,7 @@ CANCELLED = -15     # inside R's period, so access runs to max(R, -15 + 30) = +1
 FAILING = -8        # onto the declining card BEFORE R. R declines, that card's ACTIVE rows go
                     # past due (trials and cancellations keep their phase) and read SUSPENDED
                     # until R + 15 — the catalogue's shelf life, roughly eight days
+CANCELLED_SUSPENDED = -2  # S55: both modules cancelled AFTER R declined them (R falls -7..-4)
 FAILING_CARD = f"F:{CARD_FAIL}"   # ONE card for every suspended company: one invoice, one
                                   # retry stream, and the rest of the account unaffected
 # The two billing accounts are NAMED for what happens to them. Unnamed, an account reads as
@@ -481,6 +482,14 @@ SUSPENDED = [
     (_frame_name("M66"), [
         ("buy", PC, ANCHOR_BUY), ("buy", PR, ANCHOR_BUY),
         ("nominate", FAILING_CARD, FAILING), ("rename", FAILING_ACCOUNT, FAILING),
+    ]),
+    # Suspended, then the subscriber chose to unsubscribe (the user, 2026-12-12): M66's story
+    # on the same failing card, then both modules cancelled after R declined them. The row
+    # reads "Cancellation in progress" and the declined renewal is still owed.
+    ("S55 PC + PR Suspended, then cancelled", [
+        ("buy", PC, ANCHOR_BUY), ("buy", PR, ANCHOR_BUY),
+        ("nominate", FAILING_CARD, FAILING),
+        ("cancel", PC, CANCELLED_SUSPENDED), ("cancel", PR, CANCELLED_SUSPENDED),
     ]),
 ]
 
@@ -930,7 +939,7 @@ SCRIPTS = {
         "scenarios": CATALOGUE,
     },
     "suspended": {
-        "label": "M66 alone - both modules suspended, on its own payer",
+        "label": "M66 + S55 - both modules suspended (S55 then cancelled), on their own payer",
         "tag": "",
         "scenarios": SUSPENDED,
     },
@@ -1067,6 +1076,7 @@ def _check_catalogue(catalogue: list, unreachable: dict) -> None:
         "the suspended are still suspended on the last day":
             ANCHOR_BUY + shortest + past_due > 0,
         "a cancellation outlasts R": CANCELLED + cancel_access > ANCHOR_BUY + longest,
+        "S55 cancels after R declined it": ANCHOR_BUY + longest < CANCELLED_SUSPENDED <= 0,
         "the LAPSED trials run out inside the run": LAPSED + trial <= 0,
         "nothing consents before the LAPSED trials run out":
             LAPSED + trial < min(AFTER_LAPSE, CONSENTED),

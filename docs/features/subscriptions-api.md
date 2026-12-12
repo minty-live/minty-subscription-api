@@ -1227,7 +1227,11 @@ did this.
 
 **`--run suspended` (2026-12-11)** is M66 on a payer of its own: both modules suspended, for
 one tester. It buys at `ANCHOR_BUY` itself, because catalogue M66 renews on M44's anchor and,
-alone, its renewal would fall after the run and it would come out active.
+alone, its renewal would fall after the run and it would come out active. Beside it, **S55**
+(the user, 2026-12-12): the same buys and the same declining card, then both modules cancelled
+at `CANCELLED_SUSPENDED` (-2), after R declined them - a subscriber who chose to unsubscribe
+while suspended. It reads "Cancellation in progress" to R+33, and R's invoice stays open and is
+retried. Seeded for Lucky on Supabase `pettycashv3` (2026-12-12).
 
 **Offsets.** They are in days before the run's last day, which is noon UTC:
 
