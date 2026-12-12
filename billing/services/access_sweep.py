@@ -239,6 +239,17 @@ def sweep_expired_module_access(payer_user_id=None) -> dict:
             logger.exception("modules: access sweep failed for entity {}", entity_id)
             continue
 
+    # A past-due module terminated above leaves its failed renewal behind. Collection is over,
+    # so that invoice is voided and the days the module used while past due are recorded as
+    # owed, per company and module (the owner, 2026-12-12; ``arrears.py``). Run on every sweep,
+    # so an invoice whose void failed is tried again on the next one.
+    from billing.services import arrears
+
+    try:
+        arrears.write_off_abandoned(now, payer_user_id=payer_user_id)
+    except Exception:
+        logger.exception("modules: writing off abandoned renewals failed; the next sweep retries")
+
     # THIS SWEEP MAILS NOTHING, in either direction.
     #
     # Restorations never did: the customer is told by the thing that caused them — the

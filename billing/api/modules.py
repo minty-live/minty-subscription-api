@@ -58,6 +58,8 @@ ACTIONS = (
     "retry-payment",
     "cancel",
     "renew",
+    "reactivate-quote",
+    "reactivate",
 )
 #: Stripe's return leg: the one action without the payer rule (see the module docstring).
 # Flask's guard sentences, kept: the page shows them.
@@ -688,6 +690,57 @@ def _renew(request, entity, user, payload):
     return _respond({"ok": True})
 
 
+def _requested_codes(request, payload) -> list:
+    """``codes`` from the body, or ``?codes=A,B`` on a GET."""
+    requested = payload.get("codes")
+    if requested is None:
+        requested = [p for p in (request.GET.get("codes") or "").split(",") if p.strip()]
+    if not isinstance(requested, list):
+        return []
+    return [str(c) for c in requested]
+
+
+def _reactivate_quote(request, entity, user, payload):
+    """What reactivating ended paid modules charges, line by line: a) the unpaid days of a
+    past-due termination, b) the new period to the next billing date. READS ONLY; the same
+    arithmetic as the charge (``reactivation.quote``)."""
+    from billing.services import reactivation
+    from billing.services.checkout import CheckoutError
+
+    try:
+        return _respond(reactivation.quote(entity, user, _requested_codes(request, payload)))
+    except CheckoutError as exc:
+        return error(exc.message, exc.status)
+    except Exception:
+        logger.exception("reactivate quote failed for {}", entity.id)
+        return error("Could not price that. Please try again.", 500)
+
+
+def _reactivate(request, entity, user, payload):
+    """Start ended paid modules again. THIS CHARGES. Body: ``{codes, confirm}``. Without
+    ``confirm: true`` it answers 409 ``{"error", "needs_confirmation": <quote>}`` and changes
+    nothing; with it, one invoice (unpaid days + new period) on the company's card, then the
+    modules are active again and each gets a new 'activate' consent row."""
+    from billing.services import reactivation
+    from billing.services.checkout import CheckoutError, ConfirmationNeeded
+
+    codes = payload.get("codes")
+    if not isinstance(codes, list) or not codes:
+        return error("codes is required", 400)
+    try:
+        charged = reactivation.reactivate(
+            entity, user, [str(c) for c in codes], confirmed=payload.get("confirm") is True
+        )
+    except ConfirmationNeeded as exc:
+        return _respond({"error": exc.message, "needs_confirmation": exc.quote}, status=409)
+    except CheckoutError as exc:
+        return error(exc.message, exc.status)
+    except Exception:
+        logger.exception("reactivate failed for {}", entity.id)
+        return error("Could not reactivate the subscription. Please try again.", 500)
+    return _respond({"ok": True, "reactivated": charged["codes"], "charged": charged})
+
+
 HANDLERS = {
     "authorize-billing": _authorize_billing,
     "activate-subscription": _activate_subscription,
@@ -700,6 +753,8 @@ HANDLERS = {
     "retry-payment": _retry_payment,
     "cancel": _cancel,
     "renew": _renew,
+    "reactivate-quote": _reactivate_quote,
+    "reactivate": _reactivate,
 }
 assert set(HANDLERS) == set(ACTIONS)
 
@@ -742,6 +797,14 @@ def _sentence(response) -> str:
 )
 def module_restart_quote(request, entity_id: str):
     return _run(request, entity_id, "restart-quote")
+
+
+@modules_router.api_operation(
+    ["GET", "POST"], "/{entity_id}/modules/reactivate-quote",
+    summary="Price reactivating ended paid modules (?codes= on GET)",
+)
+def module_reactivate_quote(request, entity_id: str):
+    return _run(request, entity_id, "reactivate-quote")
 
 
 @modules_router.post("/{entity_id}/modules/{path:action}", summary="One of ACTIONS")

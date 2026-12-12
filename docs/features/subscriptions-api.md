@@ -184,11 +184,11 @@ bearer, Flask's non-2xx sentence back as the 422, Flask unreachable as the route
 | Method | Path | Flask origin | Answers |
 |---|---|---|---|
 | GET | `/{entity_id}/modules` | the Jinja page (`templates/entity/partials/module_*.html`) | the page model: cards with state, summary, panel, next payment, `can_manage_modules`, payer, consent-takeover prompt |
-| POST | `/{entity_id}/modules/{action}` | `POST /entity/settings/module/<org_id>/<action>` (`entity/routes/settings.py` 1419–2431) | one of the eleven actions below, JSON body per action |
+| POST | `/{entity_id}/modules/{action}` | `POST /entity/settings/module/<org_id>/<action>` (`entity/routes/settings.py` 1419–2431) | one of the thirteen actions below, JSON body per action |
 
 Actions (`billing/api/modules.py::ACTIONS`): `authorize-billing`, `activate-subscription`,
 `restart-quote`, `restart-billing`, `start-trial`, `resume-preview`, `subscribe-preview`,
-`cancel-preview`, `retry-payment`, `cancel`, `renew`. Any other word is 404 "Unknown action." — including Flask's
+`cancel-preview`, `retry-payment`, `cancel`, `renew`, `reactivate-quote`, `reactivate`. Any other word is 404 "Unknown action." — including Flask's
 other nine, **deleted 2026-10-01** under the card rule (§1): `checkout`, `confirm-billing`,
 `checkout-complete`, `payment-method`, `manage-billing` (setup-mode Checkout and the Billing
 Portal) and `payment-methods`, `payment-methods/setup-intent`, `payment-methods/confirm`,
@@ -290,6 +290,34 @@ these rules by reading the decorator stack with regexes (`test_subscription_paye
 `test_restart_billing_guard`); here every action is called as the wrong person
 (`billing/tests/api/test_module_settings_api.py`). `restart-quote` also answers GET, as Flask
 served it.
+
+**Reactivating an ENDED paid module (the owner, 2026-12-12; `billing/services/reactivation.py`).**
+An ended paid module is `cancelled` with `first_billed_at` set: terminated when its past-due
+window ran out, or when the days its own cancellation bought ran out. `renew` only un-cancels a
+`scheduled_cancel` row and `restart-*` only buys back lapsed TRIALS, so there was no way back
+for it; the card read "Trial Expired". Now the card says `terminated: true` (and `arrears_owed`,
+minor units) and the hub offers *Reactivate Subscription*:
+
+- `reactivate-quote` (GET `?codes=A,B` or POST `{codes}`; reads only) answers `{codes, currency,
+  lines: [{kind: unpaid_days|new_period|credit, product, period_start, period_end, amount,
+  amount_formatted}], total, total_formatted, next_billing_date, monthly, monthly_formatted,
+  label, needs_consent, card}`.
+- `reactivate` (`{codes, confirm}`) without `confirm: true` answers **409** `{error,
+  needs_confirmation: <the quote>}` and changes nothing. With it, it charges ONE invoice on the
+  company's card: a) **unpaid days** (`kind` `arrears`), from the failed period's start to the
+  termination (absent after a plain cancellation); b) the **new period**, from now to the next
+  billing date, prorated at the marginal price beside any module still running
+  (`changes.build_change`). Then the modules are `active` again, the card is paid to that date
+  (the anchor never moves), the arrears are `settled`, and each module gets a new `activate`
+  consent row and a `reactivate` audit row. Answers `{ok, reactivated, charged: <the quote it
+  charged>}`.
+- Refusals: **422** for a code that is not an ended paid module; **402 "Choose a card before
+  reactivating this subscription."** for a company with no card nominated (the hub asks for a
+  billing account, as for `restart-billing`); **402** for a decline (nothing restored, arrears
+  still owed, the attempt's invoice voided, so the customer can try again); **409** while another
+  press's charge is in flight; **503** when the processor failed.
+
+The unpaid days come from `subscription_arrears` (§4), written when the module is terminated.
 
 The page model (`GET /{entity_id}/modules`): `entity_id`, `entity_name`, `cards` (Flask's card
 dicts key for key — minty-web's `ModuleCard` type — with `period_end` ISO and `access_end_date`
@@ -416,7 +444,7 @@ deliberate command, dry unless `--apply`.
 
 ## 4. The data — what this service writes
 
-Thirteen tables, this service the only writer once live (minty-db's `minty_db.models` since 2026-10-30, section K
+Fourteen tables, this service the only writer once live (minty-db's `minty_db.models` since 2026-10-30, section K
 of `Minty/docs/schema/01_schema_rebased.sql`):
 
 | Table | Holds |
@@ -431,7 +459,8 @@ of `Minty/docs/schema/01_schema_rebased.sql`):
 | `user_stripe_customer` | a person's Stripe customer, billing anchor, currency |
 | `subscription_invoice` / `_line` | invoices raised on an account and each company's share; `idempotency_key` is the double-charge guard. A RE-ISSUED invoice (§6) adds two key forms: the replacement claims `refresh-<dead id>` until it takes the period's key, and the dead row keeps `<key>~<dead id>` (`~`, not `-`: `dunning._names_period` reads `<key>-…` as the same period). A REPLAY (`replay_scenarios`) claims renewals as `<key>-<customer[-12:]>` (`renewals.replay_scope`) and leaves them on the dev DB; the renewal run and dunning resolve the period's key through `renewals.claimed_period_key` (plain first, then the scoped form - two exact lookups), so a replayed period is never raised a second time |
 | `subscription_transfer` | change-of-subscriber offers and their outcome |
-| `subscription_audit_log` | every state change, before/after, actor |
+| `subscription_arrears` | (minty-db v0.30, the owner 2026-12-12) the unpaid days of a terminated past-due module, one row per failed invoice, company and module: from the failed period's start to the termination (period start + the past-due window), the company's line on that invoice prorated by elapsed seconds and split per module by the marginal rule (the last module takes the remainder). Written by `arrears.write_off_abandoned`, which the access sweep runs after terminating: it VOIDS the abandoned renewal (at Stripe and locally, so the portal's "Due Immediately" and *Retry* drop it) and records the rows `owed`, once no company on the invoice is still past due (a module the customer cancelled during the window, still `scheduled_cancel`, owes its share then too, plus any extension line of its own - summed into its one row); a void that fails is tried again on the next sweep. **Known gap:** such a `scheduled_cancel` module undone with `renew` before it ends does NOT charge its owed row (only `reactivate`, on an ended module, settles arrears). `settled` (with `settled_invoice_id`) by the reactivation invoice that charged them; never deleted - a company that never comes back keeps what it owes. Cancel-extension lines on the voided renewal are recorded whole against their module. One-off for modules terminated before this: `manage.py backfill_arrears` (dry run; `--apply` writes and voids) |
+| `subscription_audit_log` | every state change, before/after, actor (`arrears_recorded` and `reactivate` since 2026-12-12) |
 | `subscription_email_log` | the dedup ledger of the notification emails |
 
 **The one write outside the domain:** `entity_function_map.is_enabled` / `enabled_at` /

@@ -3,7 +3,7 @@
 1. This service ships no DDL: no ``migrations/`` directory, and minty-db's migrations are
    switched off here (``MIGRATION_MODULES``) - they run by hand, never from a service.
 2. The models are minty-db's (since 2026-10-30), which has every table; the code imports only
-   the fourteen subscription tables' models and the read-only rows the engine needs (``user``, ``user_entity``, ``entities``,
+   the fifteen subscription tables' models and the read-only rows the engine needs (``user``, ``user_entity``, ``entities``,
    ``entity_function``, ``entity_function_map``, ``country_info``, ``currency_info``,
    ``invitation``) - nothing else. A new table here is a plan amendment, not a commit.
 3. ``stripe`` is imported in exactly one module (``billing/services/stripe_client.py``,
@@ -33,6 +33,7 @@ SUBSCRIPTION_TABLES = {
     "subscription_invoice_counter",  # invoice numbers, owner 2026-10-23
     "subscription_transfer",
     "subscription_audit_log",
+    "subscription_arrears",  # unpaid days of a terminated module, owner 2026-12-12
     "subscription_email_log",
 }
 READ_ONLY_TABLES = {

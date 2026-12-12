@@ -58,6 +58,64 @@
         ]
       }
     },
+    "/api/entities/{entity_id}/modules/reactivate-quote": {
+      "get": {
+        "operationId": "billing_api_modules_module_reactivate_quote",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "entity_id",
+            "required": true,
+            "schema": {
+              "title": "Entity Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "security": [
+          {
+            "EntityBearerAuth": []
+          }
+        ],
+        "summary": "Price reactivating ended paid modules (?codes= on GET)",
+        "tags": [
+          "Module settings"
+        ]
+      },
+      "post": {
+        "operationId": "billing_api_modules_module_reactivate_quote",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "entity_id",
+            "required": true,
+            "schema": {
+              "title": "Entity Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "security": [
+          {
+            "EntityBearerAuth": []
+          }
+        ],
+        "summary": "Price reactivating ended paid modules (?codes= on GET)",
+        "tags": [
+          "Module settings"
+        ]
+      }
+    },
     "/api/entities/{entity_id}/modules/restart-quote": {
       "get": {
         "operationId": "billing_api_modules_module_restart_quote",

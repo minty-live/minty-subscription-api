@@ -343,6 +343,9 @@ def line_description(entity_name: str, product_name: str, *, kind: str = "full",
         return f"{label} (unused time)"
     if kind in ("full", "remaining"):
         return label
+    if kind == "arrears":
+        # Days a terminated module used while past due, charged when it is reactivated.
+        return f"{label} (unpaid days)"
     raise ValueError(f"unknown line kind {kind!r}")
 
 

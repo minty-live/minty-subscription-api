@@ -51,6 +51,8 @@ MONEY_ACTIONS = (
     "retry-payment",
     "cancel",
     "renew",
+    "reactivate-quote",
+    "reactivate",
 )
 
 # Deleted 2026-10-01 (a card is only ever added through a billing account, in-app).
@@ -133,6 +135,7 @@ def services(monkeypatch):
         dunning,
         entity_modules,
         payment_methods,
+        reactivation,
     )
     from billing.services import store as sub_store
 
@@ -176,6 +179,10 @@ def services(monkeypatch):
         },
         dunning: {
             "retry_now": {"status": "paid"},
+        },
+        reactivation: {
+            "quote": {"total_formatted": "252.90"},
+            "reactivate": {"codes": ["PETTY_CASH"], "total": 25290},
         },
         entity_modules: {
             "set_entity_module": ({"modules": {"PETTY_CASH": True}}, 200),
@@ -994,3 +1001,74 @@ def test_renewing_with_confirm_says_the_payer_saw_the_price(client, user, entity
     assert response.status_code == 200
     [(_, _args, kwargs)] = [c for c in services["calls"] if c[0] == "reactivate_module"]
     assert kwargs == {"confirmed": True}
+
+
+# --- reactivating an ended paid module (the owner, 2026-12-12) --------------------------------
+
+
+def test_the_reactivation_quote_reads_the_codes_from_the_query_on_a_get(
+    client, user, entity, payer_is, services
+):
+    payer_is(user.id)
+
+    response = client.get(
+        f"{_page(entity)}/reactivate-quote?codes=PETTY_CASH",
+        HTTP_ORIGIN=ORIGIN, **_scoped(user, entity),
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {"total_formatted": "252.90"}
+    [(_, args, _kwargs)] = [c for c in services["calls"] if c[0] == "quote"]
+    assert args[2] == ["PETTY_CASH"]
+
+
+def test_reactivating_without_confirm_answers_the_quote_and_charges_nothing(
+    client, user, entity, payer_is, services
+):
+    from billing.services.checkout import ConfirmationNeeded
+
+    payer_is(user.id)
+    services["answers"]["reactivate"] = ConfirmationNeeded({"total_formatted": "252.90"})
+
+    response = _act(client, user, entity, "reactivate", {"codes": ["PETTY_CASH"]})
+
+    assert response.status_code == 409
+    assert response.json()["needs_confirmation"] == {"total_formatted": "252.90"}
+    [(_, _args, kwargs)] = [c for c in services["calls"] if c[0] == "reactivate"]
+    assert kwargs == {"confirmed": False}
+
+
+def test_reactivating_with_confirm_charges_and_answers_what_it_charged(
+    client, user, entity, payer_is, services
+):
+    payer_is(user.id)
+
+    response = _act(client, user, entity, "reactivate", {"codes": ["PETTY_CASH"], "confirm": True})
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "ok": True, "reactivated": ["PETTY_CASH"], "charged": {"codes": ["PETTY_CASH"], "total": 25290},
+    }
+    [(_, _args, kwargs)] = [c for c in services["calls"] if c[0] == "reactivate"]
+    assert kwargs == {"confirmed": True}
+
+
+def test_reactivating_needs_a_list_of_codes(client, user, entity, payer_is, services):
+    payer_is(user.id)
+
+    response = _act(client, user, entity, "reactivate", {"codes": "PETTY_CASH", "confirm": True})
+
+    assert response.status_code == 400
+    assert "reactivate" not in _names(services)
+
+
+def test_a_declined_reactivation_answers_the_refusal(client, user, entity, payer_is, services):
+    from billing.services.checkout import CheckoutError
+
+    payer_is(user.id)
+    services["answers"]["reactivate"] = CheckoutError("We couldn't take the payment.", status=402)
+
+    response = _act(client, user, entity, "reactivate", {"codes": ["PETTY_CASH"], "confirm": True})
+
+    assert response.status_code == 402
+    assert response.json() == {"error": "We couldn't take the payment."}

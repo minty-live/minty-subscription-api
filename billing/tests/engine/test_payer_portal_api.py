@@ -145,7 +145,9 @@ def test_lapsed_paid_module_reads_ended_not_not_subscribed(app):
         paid_through=NOW - timedelta(days=30),
     )
     assert state["status"] == portal.STATUS_ENDED
-    assert state["date_label"] == "Ended"
+    # "Subscription Suspended" on every page (owner, 2026-12-12): the list's search word too.
+    assert state["date_label"] == "Suspended"
+    assert portal.STATUS_LABELS[portal.STATUS_ENDED] == "suspended"
     # The day it really stopped: the paid period it ran out of, already behind us.
     assert state["date"] == NOW - timedelta(days=30)
     # The mirror image of the test below: a module that was PAID for must never be
@@ -175,7 +177,7 @@ def test_a_module_cut_off_early_prints_no_date_rather_than_the_accounts(app):
              app_access_until=until),
         paid_through=NOW + timedelta(days=23),
     )
-    assert (ran_out["date_label"], ran_out["date"]) == ("Ended", until)
+    assert (ran_out["date_label"], ran_out["date"]) == ("Suspended", until)
 
 
 def test_a_trial_that_ran_out_says_so_rather_than_just_ended(app):

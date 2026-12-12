@@ -31,6 +31,11 @@ AUDIT_UNCANCEL = "uncancel"
 # or the grace a debt was allowed, finally ran out. Nobody clicks this one — it is the
 # access sweep recording a date passing (see ``checkout.terminate_lapsed_module``).
 AUDIT_TERMINATE = "terminate"
+# A terminated past-due module's unpaid days, recorded when its renewal was voided, and the
+# module started again on a reactivation invoice that charged them (the owner, 2026-12-12;
+# ``arrears.py``, ``reactivation.py``).
+AUDIT_ARREARS_RECORDED = "arrears_recorded"
+AUDIT_REACTIVATE = "reactivate"
 # The entity's bill changed hands. Unlike the three above, these are not about what an
 # entity is subscribed to — they are about WHO PAYS for it, which is why the log carries
 # ``payer_before`` / ``payer_after`` alongside them. One row per module code, because

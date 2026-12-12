@@ -72,7 +72,7 @@ STATUS_LABELS = {
     STATUS_TRIALING: "free trial",
     STATUS_CANCELLED: "cancelled",
     STATUS_PAST_DUE: "payment due",
-    STATUS_ENDED: "ended",
+    STATUS_ENDED: "suspended",  # "Subscription Suspended" (owner, 2026-12-12)
     STATUS_TRIAL_EXPIRED: "trial expired",
     STATUS_NOT_SUBSCRIBED: "not subscribed",
 }
@@ -375,7 +375,8 @@ def _module_state(row, *, now, paid_through, grace_days, told=True) -> dict:
     return {
         "status": STATUS_ENDED,
         "date": stopped,
-        "date_label": "Ended" if stopped is not None else None,
+        # The word the list shows for it (owner, 2026-12-12): Suspended, never Ended.
+        "date_label": "Suspended" if stopped is not None else None,
     }
 
 
@@ -1169,8 +1170,10 @@ def _is_extension(line) -> bool:
 #   start      a module beginning mid-period, prorated, with nothing to credit
 #   extension  access bought past a cancellation, and nothing else
 #   credit     nothing positive on it at all
+#   reactivation  an ended module started again: its unpaid days and the new period (2026-12-12)
 EVENT_LABELS = {
     "renewal": "Renewal",
+    "reactivation": "Reactivation",
     "upgrade": "Upgrade",
     "start": "New subscription",
     "extension": "Access extension",
@@ -1189,6 +1192,8 @@ def _event(lines) -> str:
 
     if not charged:
         return "credit"
+    if "arrears" in kinds:
+        return "reactivation"
     if "unused" in kinds and "remaining" in kinds:
         return "upgrade"
     # A renewal that also carries extensions is still a renewal: the whole-period lines

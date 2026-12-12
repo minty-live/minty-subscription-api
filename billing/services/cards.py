@@ -47,11 +47,12 @@ def get_module_cards(entity_id: str) -> list[dict]:
     Cards come back in the canonical entity_modules.MODULE_CODES order. Subscription state is
     None when the entity isn't subscribed or Stripe isn't configured.
     """
-    from billing.services import access, catalog, clock, policy
+    from billing.services import access, arrears, catalog, clock, policy
     from billing.services import store as sub_store
     from billing.services.constants import (
         EXT_PENDING,
         PHASE_ACTIVE,
+        PHASE_CANCELLED,
         PHASE_PAST_DUE,
         PHASE_SCHEDULED_CANCEL,
         PHASE_TRIAL,
@@ -238,6 +239,10 @@ def get_module_cards(entity_id: str) -> list[dict]:
             and not app_trial_closing
         )
 
+        terminated = bool(
+            row is not None and phase == PHASE_CANCELLED and not never_billed and not granted
+        )
+
         plan = plans_by_code.get(code.upper())
         amount = (
             money.to_major(plan.amount, plan.currency_code)
@@ -337,6 +342,15 @@ def get_module_cards(entity_id: str) -> list[dict]:
                         and (getattr(row, "app_access_until", None) or paid_through)
                     )
                     else None
+                ),
+                # An ENDED paid module (the owner, 2026-12-12): terminated when its past-due
+                # window ran out, or when the days its own cancellation bought ran out. The card
+                # reads "Subscription Suspended" with Reactivate Subscription, which charges
+                # ``arrears_owed`` (the unpaid past-due days, minor units; 0 after a plain
+                # cancellation) with the new period (``reactivation.py``).
+                "terminated": terminated,
+                "arrears_owed": (
+                    arrears.owed_minor(entity_id, code) if terminated else 0
                 ),
                 # What the request gate answers for this module. The card's "is it on"
                 # branch reads THIS, not subscription_status, so what the page shows and
