@@ -41,10 +41,8 @@ from billing.services.constants import EXT_INVOICED
 # Grace windows (days) beyond the period / closure date during which a lapsing account
 # still grants module access.
 #
-# PAST_DUE = 7: buys time for a card to be fixed before anything is cut off. A failed
-# renewal is usually an expired card, not a customer leaving. Seven days is the General
-# Terms' own number (section 7: "If payment remains outstanding for seven days after its due
-# date, Minty may suspend ..."; owner, 2026-12-12 - it was 15).
+# PAST_DUE = 15: buys time for a card to be fixed before anything is cut off. A failed
+# renewal is usually an expired card, not a customer leaving.
 #
 # This is now the DEFAULT, not the last word: the live value is
 # ``billing_policy.past_due_window_days``, resolved by ``services.policy`` and passed to
@@ -62,7 +60,7 @@ from billing.services.constants import EXT_INVOICED
 # cancellation, or an account closed after dunning gave up. Granting time there would
 # hand free access to someone who stopped paying: past-due grace, then closure grace on
 # top of it.
-PAST_DUE_GRACE_DAYS = 7
+PAST_DUE_GRACE_DAYS = 15
 CANCELLED_GRACE_DAYS = 0
 
 PHASE_TRIAL = "trial"
