@@ -1984,7 +1984,7 @@ def test_only_the_most_blocking_reason_reaches_the_screen(db_session, monkeypatc
     # The read model starts from a real entity row - the one ``_wire`` seeds.
 
     monkeypatch.setattr(portal, "_member_candidates",
-                        lambda eid: [{"id": str(NEW), "name": "N", "email": "n@t.com"}])
+                        lambda eid, viewer=None: [{"id": str(NEW), "name": "N", "email": "n@t.com"}])
     payload = portal.build_subscriber_options(OLD, ENTITY)
 
     assert payload is not None
@@ -2003,7 +2003,7 @@ def test_the_screen_is_told_what_the_company_is_paid_through(db_session, monkeyp
     from billing.services import portal
 
     _wire(monkeypatch, db_session, rows=[_Row(phase="active")])
-    monkeypatch.setattr(portal, "_member_candidates", lambda eid: [])
+    monkeypatch.setattr(portal, "_member_candidates", lambda eid, viewer=None: [])
 
     payload = portal.build_subscriber_options(OLD, ENTITY)
 

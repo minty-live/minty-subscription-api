@@ -66,3 +66,20 @@ def test_a_report_that_fails_does_not_cost_the_pass_its_later_steps(monkeypatch,
     assert any(r.levelname == "ERROR"
                and "could not report the renewal backlog" in r.getMessage()
                for r in caplog.records)
+
+
+def test_a_failed_step_is_a_job_error_row_named_after_it(monkeypatch):
+    recorded = []
+    monkeypatch.setattr(daily, "record_job_error", lambda name, exc, **kw: recorded.append((name, type(exc))))
+
+    def _runner(name):
+        def run(now, **kw):
+            if name == daily.RUN_RENEWALS:
+                raise RuntimeError("stripe down")
+            return {"issued": []}
+        return run
+
+    monkeypatch.setattr(daily, "_RUNNERS", {name: _runner(name) for name in daily._RUNNERS})
+    result = daily.run_daily(NOW, issue=True, mode=daily.FULL)
+    assert result["ok"] is False
+    assert recorded == [("scheduler_run_renewals", RuntimeError)]

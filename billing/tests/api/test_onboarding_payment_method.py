@@ -37,6 +37,7 @@ NOT_MINE = "0a7d0e6e-0000-4000-8000-00000000e002"  # an entity the user is no me
     ("get", "/api/onboarding/billing/accounts"),
     ("post", "/api/onboarding/billing/accounts"),
     ("post", "/api/onboarding/billing/authorize"),
+    ("post", "/api/onboarding/billing/withdraw"),
     ("post", "/api/onboarding/trials/start"),
 ])
 def test_every_onboarding_route_requires_a_token(client, method, path):
@@ -48,6 +49,7 @@ def test_every_onboarding_route_requires_a_token(client, method, path):
 
 @pytest.mark.parametrize("path", [
     "/api/onboarding/billing/authorize",
+    "/api/onboarding/billing/withdraw",
     "/api/onboarding/trials/start",
 ])
 def test_the_company_routes_require_membership(client, user, path):
@@ -64,6 +66,7 @@ def test_payment_method_status_endpoint_requires_membership(client, user):
 
 @pytest.mark.parametrize("path", [
     "/api/onboarding/billing/authorize",
+    "/api/onboarding/billing/withdraw",
     "/api/onboarding/trials/start",
 ])
 def test_a_member_gets_the_strangers_answer_for_an_archived_company(client, user, entity, path):
@@ -402,6 +405,77 @@ def test_authorize_reports_a_surprise_in_its_own_words(client, user, entity, mon
     assert res.json() == {"error": "Could not confirm billing. Please try again."}
 
 
+# --- Undoing it: /billing/withdraw (step 2's Remove on the card, 2026-12-21) -------------------------
+
+
+def test_withdraw_takes_the_company_off_the_card_and_the_status_follows(client, user, entity, on_account, monkeypatch):
+    from billing.services import checkout, store
+
+    monkeypatch.setattr(checkout, "entity_has_payment_method", lambda e: True)
+    post_json(client, "/api/onboarding/billing/authorize", {"entity_id": str(entity.id)}, **bearer(user))
+
+    res = post_json(client, "/api/onboarding/billing/withdraw", {"entity_id": str(entity.id)}, **bearer(user))
+
+    assert (res.status_code, res.json()) == (200, {"has_billing_consent": False})
+    assert store.confirmed_payer_for_entity(str(entity.id)) is None
+    status = client.get(f"/api/onboarding/payment-method?entity_id={entity.id}", **bearer(user)).json()
+    assert status["has_billing_consent"] is False and status["card"] is None
+
+
+def test_withdraw_is_idempotent(client, user, entity):
+    for _ in range(2):
+        res = post_json(client, "/api/onboarding/billing/withdraw", {"entity_id": str(entity.id)}, **bearer(user))
+        assert (res.status_code, res.json()) == (200, {"has_billing_consent": False})
+
+
+def test_only_the_companys_subscriber_may_withdraw_its_billing(client, user, other_user, entity, on_account):
+    from minty_db.models import UserEntity
+
+    from billing.services import store
+
+    UserEntity.objects.create(user_id=other_user.id, entity_id=entity.id, role="admin", approved=True)
+
+    res = post_json(client, "/api/onboarding/billing/withdraw", {"entity_id": str(entity.id)}, **bearer(other_user))
+
+    assert (res.status_code, res.json()) == (403, {"error": "Only this entity's subscriber can change its billing."})
+    assert store.card_for_entity(str(entity.id), str(user.id)) == "pm_on_file"
+
+
+@pytest.mark.parametrize("phase", ["active", "past_due", "scheduled_cancel"])
+def test_withdraw_refuses_a_company_that_has_been_billed(client, user, entity, on_account, phase):
+    """Security review 2026-12-21: without this, a payer could take a PAYING company off its card
+    and renewals would skip it ("no payment method nominated") while the module stays on. The
+    Remove is for the wizard's trials only; a company billed even once keeps its card."""
+    from django.utils import timezone
+
+    from billing.services import store
+
+    store.upsert_module_row(
+        str(entity.id), "PETTY_CASH", str(user.id), phase=phase, first_billed_at=timezone.now()
+    )
+
+    res = post_json(client, "/api/onboarding/billing/withdraw", {"entity_id": str(entity.id)}, **bearer(user))
+
+    assert res.status_code == 409
+    assert res.json() == {
+        "error": "This entity is already billed. Change its card on the Billing page."
+    }
+    assert store.card_for_entity(str(entity.id), str(user.id)) == "pm_on_file"
+
+
+def test_withdraw_reports_a_surprise_in_its_own_words(client, user, entity, monkeypatch):
+    from billing.services import checkout
+
+    def _boom(*a, **k):
+        raise RuntimeError("db gone")
+
+    monkeypatch.setattr(checkout, "withdraw_onboarding_billing", _boom)
+
+    res = post_json(client, "/api/onboarding/billing/withdraw", {"entity_id": str(entity.id)}, **bearer(user))
+
+    assert (res.status_code, res.json()) == (500, {"error": "Could not remove the card. Please try again."})
+
+
 # --- Step 2's status read ---------------------------------------------------------------------
 
 
@@ -418,9 +492,24 @@ def test_status_reports_card_and_consent_separately(client, user, entity, monkey
     assert before == {"has_payment_method": True, "has_billing_consent": False, "card": None}
 
     store.record_billing_consent(str(entity.id), str(user.id), "confirmed")
+    store.nominate_card_for_entity(str(entity.id), str(user.id), "pm_on_file", "chosen")
 
     after = client.get(url, **bearer(user)).json()
     assert after == {"has_payment_method": True, "has_billing_consent": True, "card": None}
+
+
+def test_status_reads_consent_without_a_card_on_the_company_as_not_confirmed(client, user, entity, monkeypatch):
+    """Step 2's Remove on the card (2026-12-21) takes the company off the card and leaves the consent
+    row as history. Consent with no card under it confirms nothing (``confirmed_payer_for_entity``,
+    finalize's own rule), so the status says so - and All Set offers Add Payment Now again."""
+    from billing.services import checkout, store
+
+    monkeypatch.setattr(checkout, "entity_has_payment_method", lambda e: True)
+    store.record_billing_consent(str(entity.id), str(user.id), "confirmed")
+
+    body = client.get(f"/api/onboarding/payment-method?entity_id={entity.id}", **bearer(user)).json()
+
+    assert body["has_billing_consent"] is False
 
 
 def test_status_still_reports_consent_when_stripe_is_down(client, user, entity, monkeypatch):
@@ -429,6 +518,7 @@ def test_status_still_reports_consent_when_stripe_is_down(client, user, entity, 
     from billing.services import checkout, store
 
     store.record_billing_consent(str(entity.id), str(user.id), "confirmed")
+    store.nominate_card_for_entity(str(entity.id), str(user.id), "pm_on_file", "chosen")
 
     def _down(_entity):
         raise RuntimeError("stripe is down")

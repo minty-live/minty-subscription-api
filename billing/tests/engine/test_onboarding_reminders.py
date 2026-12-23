@@ -275,7 +275,9 @@ def test_the_preview_renders_every_email_and_claims_nothing(tmp_path, mail):
     call_command("preview_emails", "--out", str(tmp_path))
 
     files = sorted(p.name for p in tmp_path.iterdir())
-    assert len(files) == len(notify.EVENTS)
+    # One per event, plus the trial-ending email's D-3 and D-1 words (2026-12-21).
+    assert len(files) == len(notify.EVENTS) + 2
     assert any(name.endswith("onboarding_reminder.html") for name in files)
+    assert any(name.endswith("trial_ending_d1.html") for name in files)
     assert not SubscriptionEmailLog.objects.exists()
     assert mail.outbox == []

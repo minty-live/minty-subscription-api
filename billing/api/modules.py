@@ -30,6 +30,7 @@ from __future__ import annotations
 from datetime import datetime
 
 from minty_db.models import Entity, User
+from minty_shared.staff import shown_person
 from ninja import Router
 
 from billing.api._json import IsoJSONEncoder, body, error, respond
@@ -209,7 +210,13 @@ def _module_page(entity, user, eid: str, zone_name: str):
     subscriber_id = sub_store.subscriber_for_entity(eid)
     payer = None
     if subscriber_id and str(subscriber_id) != str(user.id):
-        payer = _person(_by_pk(User, str(subscriber_id)), subscriber_id)
+        subscriber = _by_pk(User, str(subscriber_id))
+        payer = _person(subscriber, subscriber_id)
+        # One of Minty's own is "Minty Support", no address, to a customer (the owner,
+        # 2026-12-21) - but never the entity's own subscriber, which this is (2026-12-22).
+        payer["name"], payer["email"] = shown_person(
+            user, subscriber, payer["name"], payer["email"], subscriber=subscriber_id
+        )
 
     # The lapsed-trial restart screen. None on an ordinary page. Computed AFTER
     # ``can_manage_modules``, because a co-admin gets the naming fields and none of the

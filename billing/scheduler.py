@@ -2,6 +2,10 @@
 ``services/app_runtime/scheduler.py``, kept in-process by decision (2026-09-21: "use
 in-process until Terraform arrives").
 
+THE TRIAL-ENDING EMAILS have their own hour, ``SUBSCRIPTION_TRIAL_REMINDER_HOUR`` (10:00 Hong
+Kong; the user, 2026-12-22): a third job at that hour runs them, then that hour's light pass.
+The billing jobs keep the full pass's hour (05:00).
+
 TWO JOBS, ONE FUNCTION. The FULL pass runs once a day and does everything, including the
 unscoped access sweep. The LIGHT pass runs every OTHER hour and does only the two jobs a
 customer feels the lateness of - closing trials and raising renewals - then sweeps just
@@ -43,13 +47,32 @@ logger = logging.getLogger("billing-api")
 
 FULL_JOB_ID = "subscriptions-full"
 LIGHT_JOB_ID = "subscriptions-light"
+# The pass at SUBSCRIPTION_TRIAL_REMINDER_HOUR: the trial-ending emails, then that hour's light pass.
+REMINDER_JOB_ID = "subscriptions-trial-reminders"
 
 #: The two pass modes; ``billing.services.daily`` spells the same words in step 2.
 FULL = "full"
 LIGHT = "light"
+REMINDERS = "reminders"
 
 
-def run_pass_now(*, mode: str) -> dict | None:
+def pass_for_hour(hour: int) -> tuple[str, bool]:
+    """``(mode, trial_reminders)`` for the pass due at ``hour``: what the timer schedules and
+    ``manage.py subscriptions tick`` runs. The full pass at the full hour; the trial-ending emails
+    at the reminder hour (the user, 2026-12-22: 10:00 Hong Kong, not 05:00), riding that hour's
+    pass - the full one if the two hours are the same, else the light one, else (light passes
+    off) a pass of the emails alone."""
+    full_hour = settings.SUBSCRIPTION_SCHEDULER_FULL_HOUR % 24
+    reminder_hour = settings.SUBSCRIPTION_TRIAL_REMINDER_HOUR % 24
+    reminders = hour % 24 == reminder_hour
+    if hour % 24 == full_hour:
+        return FULL, reminders
+    if reminders and not settings.SUBSCRIPTION_SCHEDULER_LIGHT:
+        return REMINDERS, True
+    return LIGHT, reminders
+
+
+def run_pass_now(*, mode: str, trial_reminders: bool = False) -> dict | None:
     """One pass, under the lock. Returns None if another holder was already running one.
 
     Both the full and the light job call this, and they share ONE lock rather than having
@@ -82,7 +105,7 @@ def run_pass_now(*, mode: str) -> dict | None:
                 )
                 return None
             # Read inside the lock: ``clock.now`` is the DATABASE's time, never this host's.
-            return daily.run_daily(clock.now(), issue=True, mode=mode)
+            return daily.run_daily(clock.now(), issue=True, mode=mode, trial_reminders=trial_reminders)
     except Exception:
         logger.exception("subscriptions: the %s pass raised", mode)
         return None
@@ -107,6 +130,7 @@ def start_scheduler():
     from apscheduler.triggers.cron import CronTrigger
 
     full_hour = settings.SUBSCRIPTION_SCHEDULER_FULL_HOUR % 24
+    reminder_hour = settings.SUBSCRIPTION_TRIAL_REMINDER_HOUR % 24
     timezone = pytz.timezone(settings.SUBSCRIPTION_SCHEDULER_TZ)
 
     scheduler = BackgroundScheduler(timezone=timezone, daemon=True)
@@ -123,28 +147,39 @@ def start_scheduler():
     scheduler.add_job(
         run_pass_now,
         trigger=CronTrigger(hour=full_hour, minute=0, timezone=timezone),
-        kwargs={"mode": FULL},
+        kwargs=dict(zip(("mode", "trial_reminders"), pass_for_hour(full_hour), strict=True)),
         id=FULL_JOB_ID,
         name="Full subscription pass",
         **common,
     )
+    if reminder_hour != full_hour:
+        # Its own job, never a second one in the light job's minute: two jobs firing in the
+        # same minute would take the same lock and one would silently lose.
+        scheduler.add_job(
+            run_pass_now,
+            trigger=CronTrigger(hour=reminder_hour, minute=0, timezone=timezone),
+            kwargs=dict(zip(("mode", "trial_reminders"), pass_for_hour(reminder_hour), strict=True)),
+            id=REMINDER_JOB_ID,
+            name="Trial-ending emails (and that hour's light pass)",
+            **common,
+        )
     if settings.SUBSCRIPTION_SCHEDULER_LIGHT:
-        # Every hour EXCEPT the full one, spelled out: two jobs firing in the same minute
-        # would take the same lock and one would silently lose.
-        light_hours = ",".join(str(h) for h in range(24) if h != full_hour)
+        # Every hour EXCEPT the full and the reminder ones, spelled out (as above).
+        light_hours = ",".join(str(h) for h in range(24) if h not in (full_hour, reminder_hour))
         scheduler.add_job(
             run_pass_now,
             trigger=CronTrigger(hour=light_hours, minute=0, timezone=timezone),
-            kwargs={"mode": LIGHT},
+            kwargs={"mode": LIGHT, "trial_reminders": False},
             id=LIGHT_JOB_ID,
             name="Light subscription pass",
             **common,
         )
     scheduler.start()
     logger.info(
-        "scheduler: subscription passes %s %s - full pass at %02d:00, billing live",
+        "scheduler: subscription passes %s %s - full pass at %02d:00, trial-ending emails at %02d:00, billing live",
         "hourly" if settings.SUBSCRIPTION_SCHEDULER_LIGHT else "daily only",
         timezone,
         full_hour,
+        reminder_hour,
     )
     return scheduler

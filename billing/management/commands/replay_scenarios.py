@@ -1788,6 +1788,8 @@ def _make_companies(run: dict, currency_id) -> tuple[int, int]:
         Entity.objects.create(
             id=str(uuid.uuid4()), name=name, country_code=country, currency_id=currency_id,
             status="disconnected", subscriber_user_id=run["user_id"], timezone=zone,
+            # minty-db v0.37: a live company has a business type ("None of these").
+            business_type="other",
         )
         made += 1
 

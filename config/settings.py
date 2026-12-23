@@ -3,6 +3,7 @@ from pathlib import Path
 
 from django.core.exceptions import ImproperlyConfigured
 from dotenv import load_dotenv
+from minty_shared.config import app_env
 from minty_shared.logctx import logging_config
 
 from config.dburl import database_url, parse_database_url
@@ -19,8 +20,9 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # services must read it from one source (Part 3's ``minty-infra`` makes that one place).
 _DEFAULT_SECRET_KEY = "change-me-in-production"
 SECRET_KEY = os.environ.get("SECRET_KEY", _DEFAULT_SECRET_KEY)
-# APP_ENV is ``development`` or ``production`` (the default); anything else is production.
-APP_ENV = os.environ.get("APP_ENV", "production").strip().lower()
+# APP_ENV: development (local only), staging (every hosted service that is not production) or
+# production (the default); anything else refuses to boot (the user, 2026-12-22). Debug is local only.
+APP_ENV = app_env()
 DEBUG = APP_ENV == "development"
 
 # REFUSE TO BOOT WITH THE PLACEHOLDER KEY OUTSIDE DEVELOPMENT. On 2026-09-14 the onboarding
@@ -49,10 +51,14 @@ INSTALLED_APPS = [
 # `migrate` from ever touching them, and lets a SQLite test run build the tables from the models.
 MIGRATION_MODULES = {"minty_db": None}
 
+#: The ``service`` on this API's api_error / job_error rows in ui_event (minty_shared.django.ui_events).
+MINTY_UI_EVENT_SERVICE = "subscription-api"
+
 MIDDLEWARE = [
     "corsheaders.middleware.CorsMiddleware",
     "core.middleware.ServiceScopeMiddleware",
     "core.middleware.RequestLoggingMiddleware",
+    "minty_shared.django.ui_events.ApiErrorEventMiddleware",  # api_error rows in ui_event
     "django.middleware.common.CommonMiddleware",
 ]
 
@@ -94,6 +100,10 @@ SUBSCRIPTION_SCHEDULER_ENABLED = _flag("SUBSCRIPTION_SCHEDULER_ENABLED", False)
 SUBSCRIPTION_SCHEDULER_LIGHT = _flag("SUBSCRIPTION_SCHEDULER_LIGHT", True)
 SUBSCRIPTION_SCHEDULER_TZ = os.environ.get("SUBSCRIPTION_SCHEDULER_TZ") or "Asia/Hong_Kong"
 SUBSCRIPTION_SCHEDULER_FULL_HOUR = int(os.environ.get("SUBSCRIPTION_SCHEDULER_FULL_HOUR") or 5) % 24
+# The hour (SUBSCRIPTION_SCHEDULER_TZ) the trial-ending emails go out - D-7, D-3 and D-1 (the user,
+# 2026-12-22: 05:00 is too early for customers; around 10:00 Hong Kong). Only that email moves:
+# every billing job stays in the full pass at SUBSCRIPTION_SCHEDULER_FULL_HOUR.
+SUBSCRIPTION_TRIAL_REMINDER_HOUR = int(os.environ.get("SUBSCRIPTION_TRIAL_REMINDER_HOUR") or 10) % 24
 
 # ---------------------------------------------------------------------------
 # Cross-service: the Flask app. Identity and the company are Flask's until Part 3, so
@@ -147,6 +157,8 @@ CORS_ALLOW_HEADERS = [
     "accept",
     "origin",
     "x-entity-id",
+    "x-minty-session",  # the tab id on api_error rows (ui_event)
+    "x-request-id",  # the front end's id for this call, on its error rows (ui_event)
 ]
 
 # ---------------------------------------------------------------------------

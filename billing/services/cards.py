@@ -47,7 +47,7 @@ def get_module_cards(entity_id: str) -> list[dict]:
     Cards come back in the canonical entity_modules.MODULE_CODES order. Subscription state is
     None when the entity isn't subscribed or Stripe isn't configured.
     """
-    from billing.services import access, arrears, catalog, clock, policy
+    from billing.services import access, catalog, clock, policy
     from billing.services import store as sub_store
     from billing.services.constants import (
         EXT_PENDING,
@@ -55,6 +55,7 @@ def get_module_cards(entity_id: str) -> list[dict]:
         PHASE_CANCELLED,
         PHASE_PAST_DUE,
         PHASE_SCHEDULED_CANCEL,
+        PHASE_SUSPENDED,
         PHASE_TRIAL,
     )
 
@@ -239,12 +240,12 @@ def get_module_cards(entity_id: str) -> list[dict]:
             and not app_trial_closing
         )
 
-        terminated = bool(
+        # Suspended for non-payment (the owner, 2026-12-21), or a paid module whose own
+        # cancellation ran out: both come back through Reactivate.
+        suspended = bool(row is not None and phase == PHASE_SUSPENDED)
+        terminated = suspended or bool(
             row is not None and phase == PHASE_CANCELLED and not never_billed and not granted
         )
-        # A paid module still cancelling can owe unpaid days too (cancelled during a past-due
-        # window that ran out): the hub keeps it with Reactivate, not Resume (2026-12-12).
-        cancelling_paid = bool(row is not None and phase == PHASE_SCHEDULED_CANCEL and not never_billed)
 
         plan = plans_by_code.get(code.upper())
         amount = (
@@ -346,16 +347,15 @@ def get_module_cards(entity_id: str) -> list[dict]:
                     )
                     else None
                 ),
-                # An ENDED paid module (the owner, 2026-12-12): terminated when its past-due
-                # window ran out, or when the days its own cancellation bought ran out. The card
-                # reads "Subscription Suspended" with Reactivate Subscription, which charges
-                # ``arrears_owed`` (the unpaid past-due days, minor units; 0 after a plain
-                # cancellation) with the new period (``reactivation.py``). A module still
-                # cancelling that owes them carries them too: its tick is Reactivate's.
+                # An ENDED paid module, with Reactivate Subscription (``reactivation.py``):
+                # ``suspended`` when its past-due window ran out (the owner, 2026-12-21: "Subscription
+                # Suspended"; its failed month is charged on the way back), otherwise the days its
+                # own cancellation bought ran out (it owes nothing).
                 "terminated": terminated,
-                "arrears_owed": (
-                    arrears.owed_minor(entity_id, code) if terminated or cancelling_paid else 0
-                ),
+                "suspended": suspended,
+                # The 2026-12-12 unpaid days are no longer recorded (2026-12-21): always 0, kept
+                # until the hub stops reading it.
+                "arrears_owed": 0,
                 # What the request gate answers for this module. The card's "is it on"
                 # branch reads THIS, not subscription_status, so what the page shows and
                 # what the user can actually open are the same question.

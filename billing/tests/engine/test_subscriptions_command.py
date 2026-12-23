@@ -95,15 +95,16 @@ def test_retry_dunning_reports(monkeypatch):
     assert "gave up:   u2 after 13 attempt(s)" in out
 
 
-def test_notify_trial_ending_defaults_to_three_days(monkeypatch):
+def test_notify_trial_ending_defaults_to_seven_days(monkeypatch):
+    """7: the trial-ending reminder's D-7 checkpoint (the owner, 2026-12-21)."""
     seen = []
     monkeypatch.setattr(
         "billing.services.checkout.notify_trials_ending",
         lambda days_before, limit=None: seen.append(days_before) or {"warned": [], "skipped": []},
     )
     run("notify-trial-ending")
-    run("notify-trial-ending", "--days-before", "7")
-    assert seen == [3, 7]
+    run("notify-trial-ending", "--days-before", "3")
+    assert seen == [7, 3]
 
 
 def test_revoke_ungranted_dry_lists_and_apply_writes():
@@ -146,7 +147,7 @@ def test_run_daily_without_a_key_reports_per_job_and_finishes(monkeypatch):
         entity_id=entity.id, function_code="PETTY_CASH", payer_user_id=owner.id, phase="trial",
         trial_end=datetime(2020, 1, 1, tzinfo=UTC),  # long due: close-trials will ask Stripe
     )
-    out = run("run-daily", "--mode", "full")
+    out = run("run-daily", "--mode", "full", "--trial-reminders")
     assert "No --issue" in out
     assert "Daily pass" in out
     # nothing raised out of the command; every job has a line

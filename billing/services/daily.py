@@ -36,6 +36,12 @@ and the order is the whole point:
 (The full pass also opens with ``notify-onboarding``, the "finish setting up your company"
 reminder. It reads and writes no billing state, so it goes first, where nothing waits on it.)
 
+``notify-trial-ending`` is NOT in the full pass any more (the user, 2026-12-22: 05:00 is too
+early for a customer's inbox). It runs in the pass at ``SUBSCRIPTION_TRIAL_REMINDER_HOUR``
+(10:00 Hong Kong; ``run_daily(trial_reminders=True)``), still first and still before
+``close-trials`` - so a trial ending that day is never warned about minutes before it ends.
+Every billing job keeps the full pass's hour.
+
 * ``close-trials`` before ``run-renewals``, so a trial that converts today is billed by
   today's pass rather than waiting a month;
 * ``retry-dunning`` after ``run-renewals``, so a renewal that fails this morning is
@@ -84,6 +90,7 @@ from contextlib import contextmanager
 from datetime import datetime
 
 from minty_shared import logctx
+from minty_shared.django.ui_events import record_job_error
 
 from billing.services._log import logger
 
@@ -117,10 +124,11 @@ COLLECT_TRANSFERS = "collect-transfers"
 
 FULL = "full"
 LIGHT = "light"
+# Only the trial-ending emails: the reminder hour's pass when the light passes are switched off.
+REMINDERS = "reminders"
 
 JOB_ORDER = (
     NOTIFY_ONBOARDING,
-    NOTIFY_TRIAL_ENDING,
     CLOSE_TRIALS,
     # BEFORE the renewal. A stranded handover has already been paid for, and completing
     # it writes the claim that keeps the entity off this run's invoice — left until
@@ -148,7 +156,7 @@ LIGHT_ORDER = (
     SWEEP_TOUCHED,
 )
 
-STEP_ORDER = {FULL: JOB_ORDER, LIGHT: LIGHT_ORDER}
+STEP_ORDER = {FULL: JOB_ORDER, LIGHT: LIGHT_ORDER, REMINDERS: ()}
 
 # Both sweeps answer to the same skip rule.
 SWEEP_STEPS = (SWEEP_ACCESS, SWEEP_TOUCHED)
@@ -159,10 +167,10 @@ SWEEP_STEPS = (SWEEP_ACCESS, SWEEP_TOUCHED)
 # case there is access restored a day late rather than revoked a day early.
 SWEEP_BLOCKERS = (CLOSE_TRIALS, RUN_RENEWALS)
 
-# How many days ahead of ``trial_end`` the warning email goes out. Matches the CLI
-# default; it is a notification window, not a money rule, so it does not live in
-# ``billing_policy`` with the ones that are.
-DEFAULT_DAYS_BEFORE = 3
+# How many days ahead of ``trial_end`` the warning emails look: 7, the D-7 checkpoint of the
+# trial-ending reminder (D-7, D-3, D-1; the owner, 2026-12-21). Matches the CLI default; it is
+# a notification window, not a money rule, so it does not live in ``billing_policy``.
+DEFAULT_DAYS_BEFORE = 7
 
 # A stable 64-bit key for ``pg_try_advisory_lock``. Derived from a name rather than
 # hard-coded so it is obvious what it belongs to, and from ``sha256`` rather than
@@ -431,6 +439,7 @@ def run_daily(
     issue: bool,
     mode: str = FULL,
     days_before: int = DEFAULT_DAYS_BEFORE,
+    trial_reminders: bool = False,
 ) -> dict:
     """Run a pass. Returns a summary; never raises for a job that failed.
 
@@ -452,10 +461,15 @@ def run_daily(
     clock, and so every step in one pass agrees about what time it is — which is not a
     nicety: the sweep and the renewal MUST judge ``paid_through`` against the same instant
     or the sweep revokes a payer the renewal is about to bill.
+
+    ``trial_reminders`` puts ``notify-trial-ending`` first: the pass at
+    ``SUBSCRIPTION_TRIAL_REMINDER_HOUR`` sets it, no other.
     """
     steps = STEP_ORDER.get(mode)
     if steps is None:
-        raise ValueError(f"unknown pass mode {mode!r}; expected {FULL!r} or {LIGHT!r}")
+        raise ValueError(f"unknown pass mode {mode!r}; expected one of {sorted(STEP_ORDER)}")
+    if trial_reminders:
+        steps = (NOTIFY_TRIAL_ENDING, *steps)
 
     results: list[dict] = []
     summaries: dict[str, dict] = {}
@@ -487,6 +501,8 @@ def run_daily(
             # Django's autocommit a failed job leaves nothing staged.)
             failed_jobs.add(name)
             logger.exception("subscriptions: {} failed", name)
+            # A job_error row (ui_event, 2026-12-22): "run-renewals" -> scheduler_run_renewals.
+            record_job_error(f"scheduler_{name.replace('-', '_')}", exc)
             results.append({"job": name, "ok": False, "error": f"{type(exc).__name__}: {exc}"})
             continue
 

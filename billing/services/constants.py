@@ -12,6 +12,10 @@ PHASE_PAST_DUE = "past_due"
 PHASE_SCHEDULED_CANCEL = "scheduled_cancel"
 PHASE_CANCELLED = "cancelled"
 PHASE_EXPIRED = "expired"
+# A paid module whose past-due window ran out (the owner, 2026-12-21): no access, its failed
+# renewal still due, and the way back is Reactivate (``reactivation.py``). Never "cancelled",
+# which is only the end of the customer's own cancellation.
+PHASE_SUSPENDED = "suspended"
 
 # --- Cancel-extension lifecycle (entity_module_subscription.extension_state) ---
 # The extension covers the access days AFTER the billing anchor, so it bills ON the
@@ -31,10 +35,15 @@ AUDIT_UNCANCEL = "uncancel"
 # or the grace a debt was allowed, finally ran out. Nobody clicks this one — it is the
 # access sweep recording a date passing (see ``checkout.terminate_lapsed_module``).
 AUDIT_TERMINATE = "terminate"
-# A terminated past-due module's unpaid days, recorded when its renewal was voided, and the
-# module started again on a reactivation invoice that charged them (the owner, 2026-12-12;
-# ``arrears.py``, ``reactivation.py``).
+# The past-due window ran out: the module is suspended, not terminated (the owner, 2026-12-21).
+# Carries when access ended, as ``terminate`` does.
+AUDIT_SUSPEND = "suspend"
+# 2026-12-12 - 2026-12-21 only: a terminated past-due module's unpaid days, recorded when its
+# renewal was voided. No longer written (the owner, 2026-12-21: suspended, the failed month owed
+# in full); kept because old audit rows carry it.
 AUDIT_ARREARS_RECORDED = "arrears_recorded"
+# A suspended module, or a paid module whose own cancellation ran out, started again
+# (``reactivation.py``).
 AUDIT_REACTIVATE = "reactivate"
 # The entity's bill changed hands. Unlike the three above, these are not about what an
 # entity is subscribed to — they are about WHO PAYS for it, which is why the log carries

@@ -6,7 +6,8 @@ Part 2 step 5 (``core/billing_client.py`` there, forwarding the caller's bearer)
 new route, ``POST /trials/start {entity_id} -> {trial_end}``: onboarding-backend's native
 ``finalize`` flips the company live and then calls this; **it must not fail silently** - a
 failure here fails finalize, the All Set screen offers Try again, and both halves are
-idempotent (a trial already started is returned, not duplicated).
+idempotent (a trial already started is returned, not duplicated). And ``POST /billing/withdraw
+{entity_id}`` (2026-12-21), step 2's Remove on the card: it undoes ``/billing/authorize`` for one company.
 
 Plain ``BearerAuth`` (the API default): the wizard's token names a person and no company, and
 each route reads the company from the query or the body and checks the caller's MEMBERSHIP of
@@ -42,6 +43,7 @@ ROUTES = (
     ("GET", "/billing/accounts"),
     ("POST", "/billing/accounts"),
     ("POST", "/billing/authorize"),
+    ("POST", "/billing/withdraw"),  # step 2's Remove on the card (2026-12-21)
     ("POST", "/trials/start"),  # new in Part 2
 )
 
@@ -85,10 +87,13 @@ def payment_method_status(request):
     Two separate questions, and the second is the one that matters: ``has_payment_method``
     is read live from Stripe and belongs to the PAYER, shared across every entity they pay
     for; consent is per (entity, payer) and decides whether the 30-day trial converts or
-    lapses. ``card`` IS THIS ENTITY'S NOMINATED CARD, not the payer's default - null when
-    nothing is nominated, and null is the honest answer. Neither gates the wizard. Stripe
-    unreachable degrades to "no card" rather than 500; the consent read is local and
-    deliberately outside that guard."""
+    lapses. ``has_billing_consent`` is CONFIRMED billing - this payer's consent AND this company
+    on their card (``store.confirmed_payer_for_entity``, finalize's own rule): step 2's Remove on the
+    card (``/billing/withdraw``, 2026-12-21) takes the company off the card and leaves the consent
+    row as history, and that consent alone confirms nothing. ``card`` IS THIS ENTITY'S NOMINATED
+    CARD, not the payer's default - null when nothing is nominated, and null is the honest answer.
+    Neither gates the wizard. Stripe unreachable degrades to "no card" rather than 500; the
+    consent read is local and deliberately outside that guard."""
     from billing.services import payment_methods
     from billing.services import store as sub_store
     from billing.services.checkout import entity_has_payment_method
@@ -117,7 +122,7 @@ def payment_method_status(request):
     return respond(
         {
             "has_payment_method": has_pm,
-            "has_billing_consent": sub_store.has_billing_consent(str(entity.id), uid),
+            "has_billing_consent": sub_store.confirmed_payer_for_entity(str(entity.id)) == str(uid),
             "card": card,
         }
     )
@@ -289,6 +294,35 @@ def billing_authorize(request):
         logger.exception("onboarding billing: could not authorize billing for {}", entity.id)
         return error("Could not confirm billing. Please try again.", 500)
     return respond({"has_billing_consent": True})
+
+
+@onboarding_router.post("/billing/withdraw", summary="Take this company off the payer's card")
+def billing_withdraw(request):
+    """Body ``{entity_id}`` -> ``{"has_billing_consent": false}``. Step 2's Remove on the card (the
+    user, 2026-12-21): undoes ``/billing/authorize`` for this company, so its trials lapse at
+    their end instead of converting. The card and its billing account stay (other companies may
+    be on them); see ``checkout.withdraw_onboarding_billing``. Only the subscriber, as for
+    authorize; a company billed even once is refused 409 (its card changes on the Billing page).
+    Idempotent."""
+    from billing.services import store as sub_store
+    from billing.services.checkout import CheckoutError, withdraw_onboarding_billing
+
+    payload = body(request)
+    try:
+        entity = _entity_for_member(request, payload.get("entity_id"))
+    except _Refused as refused:
+        return refused.response
+    uid = user_id(request)
+    if not sub_store.may_manage_subscription(str(entity.id), uid):
+        return error("Only this entity's subscriber can change its billing.", 403)
+    try:
+        withdraw_onboarding_billing(entity.id, uid)
+    except CheckoutError as exc:  # 409: a company billed even once keeps its card
+        return error(exc.message, exc.status)
+    except Exception:
+        logger.exception("onboarding billing: could not take {} off its card", entity.id)
+        return error("Could not remove the card. Please try again.", 500)
+    return respond({"has_billing_consent": False})
 
 
 # --- Finalize's trial start ------------------------------------------------------------------

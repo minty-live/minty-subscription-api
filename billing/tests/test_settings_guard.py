@@ -35,9 +35,17 @@ def test_production_is_the_default(monkeypatch):
         _load_settings(monkeypatch, {})
 
 
-def test_an_unknown_app_env_is_production(monkeypatch):
+def test_staging_is_strict_and_has_no_debug(monkeypatch):
+    """The user, 2026-12-22: staging = every hosted service that is not production; it needs
+    production's config and shows no debug pages."""
     with pytest.raises(ImproperlyConfigured, match="SECRET_KEY is not set"):
         _load_settings(monkeypatch, {"APP_ENV": "staging"})
+
+
+@pytest.mark.parametrize("raw", ["dev", "prod", "stage"])
+def test_an_unknown_app_env_refuses_to_boot(monkeypatch, raw):
+    with pytest.raises(ValueError, match="APP_ENV"):
+        _load_settings(monkeypatch, {"APP_ENV": raw})
 
 
 def test_placeholder_key_is_tolerated_in_development(monkeypatch):

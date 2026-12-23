@@ -820,7 +820,9 @@ def _account_for_confirm(
     account.retry = None
     if sub_store.MULTI_BILLING_ACCOUNTS or account.stripe_payment_method_id == payment_method:
         return account
-    if _charges_a_usable_card(user_id, account):
+    # An account that owes takes the added card as its default and is charged (the owner,
+    # 2026-12-21: a card added while anything is past due or suspended collects at once).
+    if _charges_a_usable_card(user_id, account) and not sub_store.group_owes(account):
         return account
     return make_default(user_id, account, payment_method, charge_due=True)
 
@@ -842,10 +844,11 @@ def make_default(user_id, account, payment_method, *, charge_due: bool):
 
     1. it becomes the account's charged card (both halves of the pair) and the Stripe
        customer's default - every company on the account renews on it from now;
-    2. with ``charge_due``, an account that is past due (``store.group_is_past_due``) has the
-       total amount due charged to it at once (``dunning.settle_account``) - the payer
-       confirmed it on the page first. Its outcome rides on ``account.retry`` (None when
-       nothing was owed or nothing was asked).
+    2. with ``charge_due``, an account that owes (``store.group_owes``) has the total amount
+       due charged to it at once - the payer confirmed it on the page first: a past-due
+       account's invoices (``dunning.settle_account``), then every suspended company on it by
+       the reactivation rules (``reactivation.settle_suspended``; the owner, 2026-12-21). Its
+       outcome rides on ``account.retry`` (None when nothing was owed or nothing was asked).
 
     No other card is touched: saved cards stay saved.
     """
@@ -855,13 +858,21 @@ def make_default(user_id, account, payment_method, *, charge_due: bool):
         set_customer_default_payment_method(customer_id, payment_method)
 
     account.retry = None
-    if charge_due and sub_store.group_is_past_due(account):
-        from billing.services import dunning
+    if charge_due and sub_store.group_owes(account):
+        from billing.services import dunning, reactivation
 
-        account.retry = dunning.settle_account(user_id, account.id)
+        retry = None
+        if sub_store.group_is_past_due(account):
+            retry = dunning.settle_account(user_id, account.id)
+        if retry is None or retry.get("status") in ("paid", "nothing_owed", "gave_up"):
+            suspended = reactivation.settle_suspended(user_id, account)
+            if suspended is not None:
+                settled = (retry or {}).get("settled") or []
+                retry = {**suspended, "settled": [*settled, *suspended["settled"]]}
+        account.retry = retry
         logger.info(
-            "payment methods: payer {} made {} the default while past due; charged it: {}",
-            user_id, payment_method, account.retry.get("status"),
+            "payment methods: payer {} made {} the default while owing; charged it: {}",
+            user_id, payment_method, (retry or {}).get("status"),
         )
     return account
 

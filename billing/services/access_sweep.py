@@ -99,9 +99,10 @@ def sweep_expired_module_access(payer_user_id=None) -> dict:
 
     Two things go stale at that boundary, not one. Access is the obvious one. The other
     is the PHASE: ``scheduled_cancel`` and ``past_due`` describe a subscription on its
-    way out, and once the date they hang on has passed it is out — so they are moved to
-    ``cancelled``, which is terminal and, unlike either of them, lets the customer buy
-    the module again. Without that the row reads as mid-cancellation or in-arrears
+    way out, and once the date they hang on has passed it is out — so a cancellation is
+    moved to ``cancelled``, which is terminal and lets the customer buy the module again,
+    and a past-due module to ``suspended`` (the owner, 2026-12-21), whose way back is
+    Reactivate. Without that the row reads as mid-cancellation or in-arrears
     forever and the panel keeps offering Renew or Pay now for something already ended.
     See ``checkout.terminate_lapsed_module``; trials are excluded there, because the
     trial-end job owns that transition.
@@ -248,16 +249,9 @@ def sweep_expired_module_access(payer_user_id=None) -> dict:
             logger.exception("modules: access sweep failed for entity {}", entity_id)
             continue
 
-    # A past-due module terminated above leaves its failed renewal behind. Collection is over,
-    # so that invoice is voided and the days the module used while past due are recorded as
-    # owed, per company and module (the owner, 2026-12-12; ``arrears.py``). Run on every sweep,
-    # so an invoice whose void failed is tried again on the next one.
-    from billing.services import arrears
-
-    try:
-        arrears.write_off_abandoned(now, payer_user_id=payer_user_id)
-    except Exception:
-        logger.exception("modules: writing off abandoned renewals failed; the next sweep retries")
+    # A past-due module suspended above keeps its failed renewal DUE (the owner, 2026-12-21): it is
+    # not voided and nothing is written to ``subscription_arrears`` - the month is charged in full
+    # when the customer comes back (``reactivation.py``). This replaced 2026-12-12's write-off.
 
     # THIS SWEEP MAILS NOTHING, in either direction.
     #

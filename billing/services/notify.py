@@ -95,6 +95,7 @@ from django.core.mail import EmailMultiAlternatives
 from django.core.mail.message import SafeMIMEMultipart
 from django.db import IntegrityError, transaction
 from django.template.loader import render_to_string
+from minty_shared.django.ui_events import record_job_error
 
 from billing.services import clock, display
 from billing.services._log import logger
@@ -613,52 +614,57 @@ def _in_days(count: int | None) -> str:
 
 
 def _trial_ending(ctx: dict) -> dict:
-    """The trial is about to lapse AND the customer has to do something about it.
+    """The trial is about to lapse AND the customer has to do something about it - one of the
+    trial-ending reminder's checkpoints (``ctx["checkpoint"]``: d7, d3, d1; the owner,
+    2026-12-21). Same design (Figma 2205:384); the words follow the checkpoint:
 
-    Sent only when a card or billing consent is missing - a trial that will convert
-    cleanly is not mailed at all, because there is nothing to act on. That filter lives in
-    ``checkout.notify_trials_ending``; by the time it reaches here, action IS needed.
+      d7  informative  "Your Minty free trial ends on 4 Jan"
+      d3  reminder     "Your Minty free trial ends in 3 days" (the real count if it goes late)
+      d1  last call    "Your Minty free trial ends tomorrow" + "Your modules will stop when it
+                       ends."
 
-    The two blocked states used to read differently. They no longer do:
+    The body is the pop-up's (Jayden's copy, 2026-12-21): from that day the subscription moves
+    to a paid plan; add a payment card and activate to keep using Minty without interruption.
 
-      no card:  "The free trial for {mods} on {entity} ends on {ends}. There's no payment
-                 method saved for this company yet, so access will stop on that date
-                 rather than continuing."
-                "Adding a card before then keeps everything running with no interruption
-                 - you won't be charged until the trial actually ends."
-      consent:  "The free trial for {mods} on {entity} ends on {ends}. Your saved card is
-                 shared with your other companies, so it won't be charged for this one
-                 until you confirm - and access will stop on that date instead."
-                "Confirming takes a moment and charges nothing today - the first payment
-                 is taken when the trial actually ends."
-      convert:  "The free trial for {mods} on {entity} ends on {ends}. Your saved card
-                 will be charged then and access continues without interruption - there's
-                 nothing you need to do."
-                "If you'd rather not continue, you can cancel any time before that date."
+    Sent only when a card or an activation is missing - a trial that will convert cleanly is
+    not mailed at all. That filter lives in ``checkout.notify_trials_ending``.
 
-    Kept because the consent wording named the one thing this email no longer explains:
-    WHY a card the customer can see on their own billing page will not be charged. Nothing
-    says it any more: the in-app banner that told "add a payment method" apart from
-    "confirm billing for this company" was removed with every other trial notice
-    (2026-10-01). If a payer ever asks why they were told to add a card they already have,
-    this is the paragraph they needed.
+    Why a card the customer can see may still not be charged (the old "consent" wording, kept
+    for whoever is asked): a card is shared with the payer's other companies, and only a module
+    activated for THIS company converts.
     """
     entity = ctx.get("entity_name") or "your entity"
-    ends = day(ctx.get("trial_end"), ctx.get("zone"))
-    left = _days_until(ctx.get("trial_end"), ctx.get("zone"))
+    zone = ctx.get("zone")
+    trial_end = ctx.get("trial_end")
+    ends = in_zone(trial_end, zone).date() if isinstance(trial_end, datetime) else None
+    short = f"{ends.day} {ends:%b}" if ends else ""
+    long = f"{ends.day} {ends:%B %Y}" if ends else ""
+    left = _days_until(trial_end, zone)
+    point = ctx.get("checkpoint")
+    if point == "d1" or (left is not None and left <= 1):
+        line = f"ends {'today' if left is not None and left <= 0 else 'tomorrow'}"
+    elif point == "d3" or not short:
+        line = f"ends {_in_days(left)}"
+    else:
+        line = f"ends on {short}"
+    title = f"Your Minty free trial {line}"
+    body = [
+        f"From {long}, your Minty subscription will move to a paid plan."
+        if long else "When it ends, your Minty subscription will move to a paid plan.",
+        "To keep using Minty without interruption, please add a payment card and activate "
+        "your subscription.",
+    ]
+    if point == "d1":
+        body.append("Your modules will stop when it ends.")
     return {
         # The subject echoes the heading. A payer with several companies loses the
         # company name from their inbox list, which the amber line inside the email
         # carries instead.
-        "subject": f"Your Minty trial ends {_in_days(left)}",
-        "heading": f"Trial Ending {_in_days(left)}",
+        "subject": title,
+        "heading": title,
         "entity_name": entity,
-        "body": [
-            f"Your Minty trial will end {_in_days(left)}.",
-            f"To continue using your current modules after the trial ends, please "
-            f"choose a subscription plan before {ends}.",
-        ],
-        "cta_label": "Go to Manage Subscription",
+        "body": body,
+        "cta_label": "Add a card",
         "cta_url": settings_url(ctx.get("entity_id"), for_user=ctx.get(FOR_USER)),
     }
 
@@ -1071,8 +1077,9 @@ def address_for(user_id, event: str, context: dict | None) -> tuple[str | None, 
       invoice names). Only an account of THIS payer's counts, named by the email's own
       ``billing_group_id``; anything else - no account, no address, somebody else's
       account - is the payer;
-    * the TRIAL ENDING warning goes to the company's business email (onboarding step 1).
-      A trial usually has no billing account yet, so there is no billing email to ask.
+    * the TRIAL ENDING warning goes to the subscriber's own address - the person who can add
+      the card and activate (the owner, 2026-12-21) - and to the company's business email
+      (onboarding step 1) only when the subscriber has no address.
 
     Handover notices are about the person and always go to them.
 
@@ -1098,8 +1105,8 @@ def address_for(user_id, event: str, context: dict | None) -> tuple[str | None, 
             # invited address (``transfers._notify``), the log row stays the payer's.
             if event == SUBSCRIBER_TRANSFER_REQUESTED and context.get("to_email"):
                 return context["to_email"], ""
-            if event == TRIAL_ENDING and context.get("entity_id"):
-                return store.business_email(context["entity_id"]) or address, first_name
+            if event == TRIAL_ENDING and context.get("entity_id") and not address:
+                return store.business_email(context["entity_id"]), first_name
     except Exception:
         logger.exception("notify: could not read where {} should go; mailing the payer", event)
     return address, first_name
@@ -1296,6 +1303,8 @@ def notify(user_id, event: str, *, dedupe_key: str, context: dict | None = None)
             row.error = str(exc)[:500]
             row.save(update_fields=["recipient", "error"])
             logger.error("notify: failed to send {} to {}: {}", event, address, exc)
+            # A job_error row per event (ui_event, 2026-12-22): the error, never the address.
+            record_job_error(f"email_{event}", exc, user_id=user_id)
             return False
 
         row.status = STATUS_SENT
@@ -1306,11 +1315,12 @@ def notify(user_id, event: str, *, dedupe_key: str, context: dict | None = None)
         else:
             logger.info("notify: sent {} to {} ({})", event, address, dedupe_key)
         return True
-    except Exception:
+    except Exception as exc:
         # The outermost guard. Nothing about a notification may propagate into a caller
         # that is in the middle of billing somebody. (Flask rolled its session back here;
         # under autocommit there is nothing staged to roll back.)
         logger.exception("notify: unexpected failure sending {}", event)
+        record_job_error(f"email_{event}" if event in _COPY else "email_billing", exc, user_id=user_id)
         return False
 
 

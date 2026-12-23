@@ -24,6 +24,7 @@ from billing.services._log import logger
 from billing.services.catalog import PlanView
 from billing.services.constants import (
     AUDIT_CANCEL,
+    AUDIT_SUSPEND,
     AUDIT_TERMINATE,
     AUDIT_TRIAL_CONFIRM,
     AUDIT_TRIAL_CONVERTED,
@@ -39,6 +40,7 @@ from billing.services.constants import (
     PHASE_EXPIRED,
     PHASE_PAST_DUE,
     PHASE_SCHEDULED_CANCEL,
+    PHASE_SUSPENDED,
     PHASE_TRIAL,
 )
 
@@ -73,6 +75,10 @@ TRIAL_PERIOD_DAYS = 30
 # ``(payload, status)`` pair rather than raising, so the access write has to be checked
 # against the code. Named because a bare 200 in a billing path reads as a magic number.
 HTTP_OK = 200
+
+#: The refusal when onboarding's Remove names a company that has been billed (security review,
+#: 2026-12-21): a paying company keeps its card; it is changed on minty-web's Billing page.
+ALREADY_BILLED_KEEPS_CARD = "This entity is already billed. Change its card on the Billing page."
 
 #: The refusal when billing is authorised for a company on no billing account. The web
 #: matches it to open the Billing Accounts picker. ``moduleChanges.ts`` classifies the
@@ -252,13 +258,15 @@ def confirm_trial_modules(entity_id, payer_user_id, codes, *, actor_user_id, sou
     return changed
 
 
-def _withdraw_module_consent(entity_id, code, payer_user_id, actor_user_id) -> None:
+def _withdraw_module_consent(
+    entity_id, code, payer_user_id, actor_user_id, source=CONSENT_SOURCE_CONFIRMED
+) -> None:
     """Un-tick / cancel: the trial's flag goes, and a 'cancel' consent row is appended."""
     store.set_trial_confirmed(entity_id, code, None)
     if payer_user_id:
         store.record_module_consent(
             entity_id, code, payer_user_id,
-            action=store.CONSENT_CANCEL, source=CONSENT_SOURCE_CONFIRMED,
+            action=store.CONSENT_CANCEL, source=source,
             actor_user_id=actor_user_id, plan=_shown_plan(entity_id),
         )
 
@@ -285,6 +293,60 @@ def confirm_onboarding_modules(entity_id, payer_user_id, actor_user_id) -> list[
         entity_id, payer_user_id, codes,
         actor_user_id=actor_user_id, source=CONSENT_SOURCE_ONBOARDING,
     )
+
+
+def withdraw_onboarding_billing(entity_id, user_id) -> list[str]:
+    """Step 2's Remove on the card (the user, 2026-12-21): undo ``/billing/authorize`` for one company.
+
+    The company comes off the payer's card - their nomination goes (``clear_nomination_for_entity``)
+    and the card and its billing account stay, since other companies may be on them. Consent rows
+    are history and stay too: consent with no nomination is not a confirmation
+    (``store.confirmed_payer_for_entity``), so finalize then confirms nothing and the trials lapse
+    at their end, like a skipped sheet. Trials already confirmed (All Set's sheet) are unconfirmed
+    one module at a time - ``confirmed_at`` cleared, a 'cancel' consent row, an audit row - and keep
+    running to their end. Returns the modules unconfirmed; idempotent.
+
+    A company BILLED EVEN ONCE is refused 409 (security review, 2026-12-21): its card is what its
+    renewals charge, and without a nomination they skip it while the module stays on - a payer
+    could stop paying. Its card changes on minty-web's Billing page, never comes off here."""
+    entity_id, user_id = str(entity_id), str(user_id)
+    now = clock.now()
+    changed = []
+    with transaction.atomic():
+        rows = store.module_rows_for_entity(entity_id)
+        if any(row.first_billed_at is not None for row in rows):
+            raise CheckoutError(ALREADY_BILLED_KEEPS_CARD, status=409)
+        store.clear_nomination_for_entity(entity_id, user_id)
+        for row in rows:
+            if (
+                row.phase != PHASE_TRIAL
+                or getattr(row, "confirmed_at", None) is None
+                or not _running_trial(row, now)
+            ):
+                continue
+            code = row.function_code.upper()
+            _withdraw_module_consent(
+                entity_id, code, row.payer_user_id or user_id, user_id,
+                source=CONSENT_SOURCE_ONBOARDING,
+            )
+            store.record_action(
+                entity_id=entity_id,
+                function_code=code,
+                payer_user_id=row.payer_user_id,
+                actor_user_id=user_id,
+                action=AUDIT_CANCEL,
+                outcome=OUTCOME_SUCCEEDED,
+                phase_before=PHASE_TRIAL,
+                phase_after=PHASE_TRIAL,
+                app_access_until=row.trial_end,
+                note="card removed in onboarding; the trial runs to its end and will not convert",
+            )
+            changed.append(code)
+    logger.info(
+        "checkout: entity {} taken off its card in onboarding; unconfirmed {}",
+        entity_id, ",".join(changed) or "nothing",
+    )
+    return changed
 
 
 def _has_active_subscription(entity_id, function_code: str) -> bool:
@@ -1136,150 +1198,105 @@ def _entity_names_for_notice(entity_ids) -> dict[str, str]:
 
 
 def notify_trials_ending(days_before: int = 7, limit: int | None = None) -> dict:
-    """Warn payers - or, before billing is confirmed, the company's subscriber - about trials
-    that end in ``days_before`` days.
+    """Mail the subscriber of each company whose trial will not convert, at the trial-ending
+    reminder's checkpoints: D-7, D-3 and D-1 (``trial_reminders``; the owner, 2026-12-21).
 
     THE ONLY NOTIFICATION IN THE SYSTEM THAT CAN PREVENT A LAPSE. Every other billing email
-    reports something that has already happened — a payment that failed or recovered, a
-    handover — and a trial that has ENDED is not mailed at all. This one arrives while the
-    customer can still act, and the case it exists for is the trial that will NOT convert
-    because no card is saved or billing for the entity was never confirmed: without it,
-    that customer's first news is their module going dark.
+    reports something that has already happened, and a trial that has ENDED is not mailed at
+    all. This one arrives while the customer can still act: a trial that will NOT convert
+    because no card is on this company or a module was never activated.
 
-    Reads the SAME three conditions ``_convert_due_trials`` will apply on the day
-    (customer, card, consent) rather than a simplified version, so the warning cannot
-    promise a conversion the conversion job then refuses. Where they must disagree it is
-    in the safe direction: this runs days earlier, so a card saved in between turns a
-    warned trial into a quiet one, never the reverse.
+    Reads the SAME conditions ``_convert_due_trials`` will apply on the day
+    (``trial_reminders.needs_action``), so the warning cannot promise a conversion the
+    conversion job then refuses. A company that activates in between simply drops out of every
+    checkpoint still to come.
 
-    Warns about the next ``days_before`` days, not the single day exactly that far out.
-    Run daily that re-matches each trial on each of those days and the email log dedupes
-    all but the first — which is the price of surviving a day the job does not run. See
-    the window below for why that trade is worth making.
+    Each company gets the LATEST checkpoint due today, once: the dedupe key names the
+    checkpoint, so D-7, D-3 and D-1 each send once, and a run that missed days sends only the
+    checkpoint now due, never several at once. Days are counted on the company's calendar
+    (Hong Kong unless it says otherwise). The trial's own end day is left to ``close-trials``,
+    which runs right after this job - "your trial ends today" minutes before it is closed is a
+    warning nobody can act on.
 
-    Returns ``{"warned": [...], "skipped": [...]}``. Idempotent by the email log — the
-    dedupe key is the entity, module set and trial-end date, so re-running warns nobody
-    twice even if the daily window is widened or the job is run by hand.
+    ``days_before`` is how far ahead it looks (default and maximum useful: 7, the D-7
+    checkpoint). Returns ``{"warned": [...], "skipped": [...]}``.
     """
-    now = clock.now()
-    # A one-day window, not "everything within N days": run daily this tiles the calendar
-    # exactly once per trial. A cumulative "<= N days" filter would re-match the same
-    # trial on each of the N days before it ends and rely entirely on the email log to
-    # stay quiet — correct, but it makes the dedupe row load-bearing for basic sanity
-    # rather than a backstop.
-    #
-    # Anchored to CALENDAR MIDNIGHT, not to ``now``. A window of
-    # ``[now + 3d, now + 4d)`` only tiles if the job runs at precisely 24-hour intervals,
-    # and cron does not: a run at 08:10 followed by one at 08:15 leaves a five-minute
-    # hole, and any trial ending inside it is never warned about at all. Found against
-    # real data — a trial ending 13:00 HKT (05:00 UTC) fell before a window that opened
-    # at 08:10 UTC and was silently skipped. Day-aligned, the windows tile whatever time
-    # the job runs, and a second run the same day re-derives the SAME window (which the
-    # email log then dedupes) instead of a shifted one.
-    # THE NEXT ``days_before`` DAYS, not the single day exactly that far out. The tiling
-    # above is only perfect while the job runs every day, and a day it does not run is a
-    # hole nothing ever revisits — no watermark, no backlog. The trials whose tile fell in
-    # that hole are never warned at all, and this is the one notice that arrives while the
-    # customer can still prevent the lapse, so losing it costs them the module.
-    #
-    # Re-matching is what the day-aligned window was written to avoid, and the objection
-    # was fair: it makes the email log load-bearing rather than a backstop. But that log
-    # is durable, indexed, and already load-bearing for the renewal and dunning notices,
-    # and its key here is the entity, module set and trial-end DATE — so a trial scanned
-    # on three consecutive days is still mailed exactly once.
-    #
-    # It bounds itself. An outage of up to ``days_before`` is covered completely (with
-    # less notice than intended, which is the point); a longer one loses only trials that
-    # ENDED while it was down, and those are not warnable — ``convert_or_expire_due_trials``
-    # has already closed them out, and since the ended-trial email was retired
-    # (2026-09-30) the module page is the only place they hear about it.
-    #
-    # Starts TOMORROW, not today. ``notify-trial-ending`` runs before ``close-trials`` on
-    # the same schedule, so including today would mail "your trial ends today" minutes
-    # before the trial is closed out — a warning nobody has the time to act on.
-    today = now.astimezone(UTC).date()
-    start = datetime(
-        today.year, today.month, today.day, tzinfo=UTC
-    ) + timedelta(days=1)
-    end = start + timedelta(days=days_before)
+    from billing.services import trial_reminders
 
+    now = clock.now()
+    # By INSTANT, then counted on each company's calendar. A window aligned to UTC days could
+    # put a trial ending early on a Hong Kong morning a day out of step with its checkpoint.
+    reach = min(days_before, trial_reminders.DAYS_AHEAD)
     warned: list[dict] = []
     skipped: list[dict] = []
     by_entity: dict[str, list] = {}
-    for row in store.trials_ending_between(start, end, limit=limit):
+    for row in store.trials_ending_between(now, now + timedelta(days=reach + 2), limit=limit):
         by_entity.setdefault(str(row.entity_id), []).append(row)
 
     events = []
     names = _entity_names_for_notice(set(by_entity))
+    notify = _notify_module()
     for entity_id, rows in by_entity.items():
         try:
-            # ANY row that has a subscriber answers; a NULL one answers nothing. An
-            # unordered rows[0] would let a subscriber-less row speak for an entity
-            # that has one, and the notice would then be keyed on, and addressed to,
-            # nobody.
+            zone = notify.entity_zone(entity_id)
+            ends = trial_reminders.end_day(rows, zone)
+            left = trial_reminders.days_left(ends, zone, now)
+            point = trial_reminders.checkpoint(left)
+            if point is None or left < 1 or left > reach:
+                continue  # not at a checkpoint yet, or the end day (close-trials' turn)
+            # ANY row that has a payer answers; a NULL one answers nothing. No payer yet: the
+            # company's SUBSCRIBER (``entities.subscriber_user_id`` - its creator, or whoever
+            # it was handed to; owner, 2026-11-13), the one person who can still confirm
+            # billing. Every company has one (owner, 2026-12-21), the 4 Nov load included.
             payer = next((r.payer_user_id for r in rows if r.payer_user_id), None)
-            # No payer yet: the company's SUBSCRIBER (``entities.subscriber_user_id`` - its
-            # creator, or whoever it was handed to; owner, 2026-11-13) is the one person who
-            # can still confirm billing, so they are told. Without a payer there is no card
-            # and no consent, so this is always the "action needed" email.
-            # Only for trials started since that rule (owner, 2026-11-19): a new company's,
-            # or an older one's that finishes setup now (going back into the wizard gives its
-            # creator the subscriber, and the trial starts at finalize). Trials opened before
-            # it (the 4 Nov load) are left: who should hold those companies is not decided.
-            if not payer and min(r.created_at for r in rows) >= SUBSCRIBER_RULE_FROM:
-                payer = store.subscriber_for_entity(entity_id)
-            if not payer:
-                # Nobody to tell: no payer, and no subscriber on a trial started since the
-                # rule. It expires at term end (``_convert_due_trials``); reported, never
-                # swallowed.
+            subscriber = payer or store.subscriber_for_entity(entity_id)
+            if not subscriber:
+                # Nobody to tell. It expires at term end (``_convert_due_trials``); reported,
+                # never swallowed.
                 skipped.append({"entity_id": entity_id, "reason": "no_subscriber"})
                 continue
+            from minty_db.models import User
+
+            if trial_reminders.is_staff(store._by_pk(User, subscriber)):
+                skipped.append({"entity_id": entity_id, "reason": "staff"})
+                continue
+            blocked = trial_reminders.needs_action(entity_id, rows, payer)
+            if not (blocked["needs_card"] or blocked["needs_consent"]):
+                # Card on this company and every module activated, so the trial converts on its
+                # own. Mailing "your trial ends soon, do nothing" trains people to skim past the
+                # one trial email that does need acting on.
+                skipped.append({"entity_id": entity_id, "reason": "will_convert"})
+                continue
             codes = sorted(row.function_code.upper() for row in rows)
+            base_key = f"{subscriber}:{entity_id}:{','.join(codes)}:{min(r.trial_end for r in rows):%Y-%m-%d}"
+            # Before the checkpoints (2026-12-21) the one D-3 email was keyed without one: a
+            # company already told that way is not told D-3 again on release day.
+            if point == trial_reminders.D3 and notify.already_sent(notify.TRIAL_ENDING, base_key):
+                skipped.append({"entity_id": entity_id, "reason": "already_sent"})
+                continue
             amount, currency = _trial_line_price(entity_id, codes)
             context = {
                 "entity_id": entity_id,
                 "entity_name": names.get(str(entity_id)),
                 "codes": codes,
                 "trial_end": min(row.trial_end for row in rows),
+                "checkpoint": point,
                 "amount": amount,
                 "currency": currency,
-                # TWO reasons a trial will not convert. The email does not word them
-                # differently — one "action needed" body covers both (the in-app trial
-                # notices that told them apart were removed 2026-10-01). Both flags stay
-                # because the SEND gates on them: either one means the trial lapses,
-                # and neither means there is nothing to say.
-                # THIS company's card - the only one the conversion charges
-                # (``store.card_for_entity``), not any card the payer has saved.
-                "needs_card": not _trial_has_card(payer, entity_id),
-                # Per module (the owner, 2026-12-11): any trial here not confirmed to
-                # continue will end.
-                "needs_consent": not all(store.trial_confirmed(r, payer) for r in rows),
+                **blocked,
             }
-            if not (context["needs_card"] or context["needs_consent"]):
-                # Card saved and this company authorised, so the trial converts on its
-                # own. Mailing "your trial ends soon, do nothing" trains people to skim
-                # past the one trial email that does need acting on, so it is not sent
-                # at all — and with the receipt retired, neither is the charge itself.
-                skipped.append({"entity_id": entity_id, "reason": "will_convert"})
-                continue
             events.append((
-                payer,
-                _notify_module().TRIAL_ENDING,
-                # THE PAYER IS PART OF THE KEY, and has to be. The uniqueness constraint
-                # is (event, dedupe_key) with ``user_id`` deliberately outside it, so the
-                # key is the only thing that can distinguish two recipients.
-                #
-                # Without the payer, a subscription handed over mid-trial silences the
-                # warning for the person who will actually be charged: the entity, the
-                # codes and ``trial_end`` are all unchanged by a handover, so the key
-                # regenerates identically, ``notify._claim`` finds the row already sent to
-                # the OUTGOING payer, and the incoming one hears nothing until the money
-                # leaves. This warning is the only notice that can PREVENT the lapse,
-                # so losing it to a stale key costs the customer the module.
-                f"{payer}:{entity_id}:{','.join(codes)}:{context['trial_end']:%Y-%m-%d}",
+                subscriber,
+                notify.TRIAL_ENDING,
+                # THE SUBSCRIBER IS PART OF THE KEY, and has to be. The uniqueness constraint
+                # is (event, dedupe_key) with ``user_id`` outside it, so the key is the only
+                # thing that can distinguish two recipients: without it a subscription handed
+                # over mid-trial would silence the warning for the person who now holds it.
+                # THE CHECKPOINT is part of it so each of D-7, D-3 and D-1 sends once.
+                f"{base_key}:{point}",
                 context,
             ))
-            warned.append({"entity_id": entity_id, "codes": codes,
+            warned.append({"entity_id": entity_id, "codes": codes, "checkpoint": point,
                            "needs_card": context["needs_card"]})
         except Exception:
             logger.exception(
@@ -1287,7 +1304,7 @@ def notify_trials_ending(days_before: int = 7, limit: int | None = None) -> dict
             )
             skipped.append({"entity_id": entity_id, "reason": "error"})
 
-    _notify_module().notify_many(events)
+    notify.notify_many(events)
     return {"warned": warned, "skipped": skipped}
 
 
@@ -1298,12 +1315,6 @@ def _notify_module():
     from billing.services import notify
 
     return notify
-
-
-#: When "whoever creates a company holds its subscription" began (minty-db v0.9, owner
-#: 2026-11-13). The trial-ending warning falls back to the subscriber only for trials
-#: started from then on (owner, 2026-11-19).
-SUBSCRIBER_RULE_FROM = datetime(2026, 11, 13, tzinfo=UTC)
 
 
 def _trial_has_card(payer_user_id, entity_id=None) -> bool:
@@ -2409,13 +2420,17 @@ def terminate_lapsed_module(row, access_ended_at=None) -> bool:
 
     # ``access_ended_at``: when access ran out, as the sweep worked it out (a past-due row has
     # no ``app_access_until`` of its own - its end is paid_through + the window in force). The
-    # audit row keeps it: the unpaid days are counted up to it (``arrears._access_ended``).
+    # audit row keeps it.
     ended_at = getattr(row, "app_access_until", None) or access_ended_at
+    # A past-due module is SUSPENDED, never cancelled (the owner, 2026-12-21): "cancelled" is only
+    # the end of the customer's own cancellation. Its failed renewal stays due - charged in full
+    # when the customer comes back (``reactivation.py``).
+    after = PHASE_SUSPENDED if phase == PHASE_PAST_DUE else PHASE_CANCELLED
     store.upsert_module_row(
         row.entity_id,
         row.function_code,
         row.payer_user_id,
-        phase=PHASE_CANCELLED,
+        phase=after,
         # Cleared for the same reason ``_expire_due_trial`` clears it: the window is
         # spent, and a leftover date on a terminal row is a trap for any future reader
         # that checks dates before phases.
@@ -2426,17 +2441,17 @@ def terminate_lapsed_module(row, access_ended_at=None) -> bool:
         function_code=row.function_code,
         payer_user_id=row.payer_user_id,
         actor_user_id=None,          # nobody clicked; a date passed
-        action=AUDIT_TERMINATE,
+        action=AUDIT_SUSPEND if after == PHASE_SUSPENDED else AUDIT_TERMINATE,
         outcome=OUTCOME_SUCCEEDED,
         phase_before=phase,
-        phase_after=PHASE_CANCELLED,
+        phase_after=after,
         # Kept here because the row's copy is being cleared — this is the log of WHEN
         # the access being terminated actually ran out.
         app_access_until=ended_at,
         note=(
             "access ran out after cancellation; subscription terminated"
             if phase == PHASE_SCHEDULED_CANCEL
-            else "past-due grace ran out; subscription terminated"
+            else "past-due grace ran out; subscription suspended"
         ),
     )
     return True
@@ -3535,21 +3550,6 @@ def reactivate_module(entity, user, function_code: str, *, confirmed: bool = Fal
             actor_user_id=getattr(user, "id", None), plan=_shown_plan(entity.id),
         )
         return
-
-    # A paid module cancelled during a past-due window that then ran out owes the unpaid days
-    # its written-off renewal recorded (2026-12-12). Resuming it here would put it back and never
-    # charge them, so it goes through Reactivate, which quotes and charges them with the new
-    # period (``reactivation.py``).
-    from billing.services import reactivation
-
-    if code in reactivation.owing_cancelling_codes(
-        entity.id, reactivation.planned_for(entity.id, clock.now())
-    ):
-        raise CheckoutError(
-            "This module has unpaid days from a failed payment. Keeping it pays them: "
-            "review the charge and confirm it first.",
-            status=409,
-        )
 
     # A PAID module cancelled: its consent was withdrawn, so re-activating it shows the price
     # and billing date again (the owner, 2026-12-11) unless the caller says the payer saw them.

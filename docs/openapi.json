@@ -866,6 +866,48 @@
         ]
       }
     },
+    "/api/me/subscriptions/trial-reminder": {
+      "get": {
+        "description": "``{\"companies\": [{id, name, trial_ends_on, checkpoint, is_subscriber, subscriber_name}]}``:\nthe caller's companies whose trial will not convert and is at a checkpoint (D-7, D-3, D-1),\nwhere they are the subscriber or accountant and up, minus the checkpoints they closed\n(``trial_reminders.companies_for``). Advisory: a failure answers no companies, logged - the\ncompany list must still open.",
+        "operationId": "billing_api_me_my_trial_reminder",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "security": [
+          {
+            "SelfBearerAuth": []
+          }
+        ],
+        "summary": "The trial-ending pop-up's companies",
+        "tags": [
+          "Payer portal"
+        ]
+      }
+    },
+    "/api/me/subscriptions/trial-reminder/dismiss": {
+      "post": {
+        "description": "``{\"entity_ids\": [...]}`` -> ``{\"closed\": [...]}``: the pop-up stays closed for these\ncompanies until their next checkpoint, on every device. Only companies in the caller's\nreminder right now are closed; the rest are ignored. 400 when ``entity_ids`` is not a\nnon-empty list.",
+        "operationId": "billing_api_me_my_trial_reminder_dismiss",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "security": [
+          {
+            "SelfBearerAuth": []
+          }
+        ],
+        "summary": "Close the trial-ending pop-up",
+        "tags": [
+          "Payer portal"
+        ]
+      }
+    },
     "/api/onboarding/billing/accounts": {
       "get": {
         "description": "GET -> ``{accounts: [{id, billing_email, billing_company, default_id, cards[]}], …}``.\nPOST ``{payment_method, billing_email?, billing_company?}`` opens an account on a card the\npayer already holds (ownership proven first); it authorises nothing.",
@@ -1010,9 +1052,30 @@
         ]
       }
     },
+    "/api/onboarding/billing/withdraw": {
+      "post": {
+        "description": "Body ``{entity_id}`` -> ``{\"has_billing_consent\": false}``. Step 2's Remove on the card (the\nuser, 2026-12-21): undoes ``/billing/authorize`` for this company, so its trials lapse at\ntheir end instead of converting. The card and its billing account stay (other companies may\nbe on them); see ``checkout.withdraw_onboarding_billing``. Only the subscriber, as for\nauthorize; a company billed even once is refused 409 (its card changes on the Billing page).\nIdempotent.",
+        "operationId": "billing_api_onboarding_billing_withdraw",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "summary": "Take this company off the payer's card",
+        "tags": [
+          "Onboarding"
+        ]
+      }
+    },
     "/api/onboarding/payment-method": {
       "get": {
-        "description": "``?entity_id=`` -> ``{\"has_payment_method\", \"has_billing_consent\", \"card\"}``.\n\nTwo separate questions, and the second is the one that matters: ``has_payment_method``\nis read live from Stripe and belongs to the PAYER, shared across every entity they pay\nfor; consent is per (entity, payer) and decides whether the 30-day trial converts or\nlapses. ``card`` IS THIS ENTITY'S NOMINATED CARD, not the payer's default - null when\nnothing is nominated, and null is the honest answer. Neither gates the wizard. Stripe\nunreachable degrades to \"no card\" rather than 500; the consent read is local and\ndeliberately outside that guard.",
+        "description": "``?entity_id=`` -> ``{\"has_payment_method\", \"has_billing_consent\", \"card\"}``.\n\nTwo separate questions, and the second is the one that matters: ``has_payment_method``\nis read live from Stripe and belongs to the PAYER, shared across every entity they pay\nfor; consent is per (entity, payer) and decides whether the 30-day trial converts or\nlapses. ``has_billing_consent`` is CONFIRMED billing - this payer's consent AND this company\non their card (``store.confirmed_payer_for_entity``, finalize's own rule): step 2's Remove on the\ncard (``/billing/withdraw``, 2026-12-21) takes the company off the card and leaves the consent\nrow as history, and that consent alone confirms nothing. ``card`` IS THIS ENTITY'S NOMINATED\nCARD, not the payer's default - null when nothing is nominated, and null is the honest answer.\nNeither gates the wizard. Stripe unreachable degrades to \"no card\" rather than 500; the\nconsent read is local and deliberately outside that guard.",
         "operationId": "billing_api_onboarding_payment_method_status",
         "parameters": [],
         "responses": {

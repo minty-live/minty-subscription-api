@@ -209,15 +209,19 @@ def test_one_claim_row_per_notification_not_one_per_attempt(app, db_session, mai
 # ---------------------------------------------------------------------------
 
 
-def test_a_dead_mail_server_does_not_raise(app, db_session, mail):
+def test_a_dead_mail_server_does_not_raise(app, db_session, mail, monkeypatch):
     from billing.services import notify
 
+    recorded = []
+    monkeypatch.setattr(notify, "record_job_error", lambda name, exc, **kw: recorded.append((name, kw)))
     with app.app_context():
         payer = _make_payer(db_session)
         mail.fail = True
         assert notify.notify(
             payer, notify.RENEWAL_FAILED, dedupe_key="k", context={"total": 40000}
         ) is False
+    # A job_error row per event (ui_event): the error and the payer, never the address.
+    assert recorded == [("email_renewal_failed", {"user_id": payer})]
 
 
 def test_no_mail_configured_does_not_raise(app, db_session, settings):
@@ -346,12 +350,13 @@ def test_a_trial_that_needs_action_says_what_to_do_and_by_when(app, db_session, 
         # The subject echoes the heading rather than naming the company. That makes the
         # company name in the BODY load-bearing, not decorative: a payer with several
         # companies cannot act on "your trial" without it.
-        assert message.subject == "Your Minty trial ends in 7 days"
-        assert "Trial Ending in 7 days" in message.html
+        # The D-7 words (the owner, 2026-12-21): "ends on {date}", then the pop-up's body.
+        assert message.subject == "Your Minty free trial ends on 8 Sep"
+        assert "Your Minty free trial ends on 8 Sep" in message.html
         assert "Olive Ltd" in message.html
-        assert "choose a subscription plan" in message.html
-        assert "8 Sep 2026" in message.html
-        assert "Go to Manage Subscription" in message.html
+        assert "From 8 September 2026, your Minty subscription will move to a paid plan." in message.html
+        assert "please add a payment card and activate your subscription" in message.html
+        assert "Add a card" in message.html
         # The module page is minty-web's, reached through Flask's re-handoff (see
         # ``notify.settings_url``); the ampersand is HTML-escaped by the template.
         eid = _company(db_session, "e1")
@@ -374,12 +379,12 @@ def test_the_trial_countdown_never_reads_as_a_negative(app, db_session, mail,
         payer = _make_payer(db_session)
         for key, offset, expected in (("past", -3, "today"),
                                       ("same", 0, "today"),
-                                      ("one", 1, "in 1 day")):
+                                      ("one", 1, "tomorrow")):
             notify.notify(payer, notify.TRIAL_ENDING, dedupe_key=key, context={
                 "entity_id": _company(db_session, "e1"), "entity_name": "Olive Ltd", "codes": ["PAYMENT_REQUEST"],
                 "trial_end": frozen + timedelta(days=offset), "needs_card": True,
             })
-            assert mail.sent[-1].subject == f"Your Minty trial ends {expected}"
+            assert mail.sent[-1].subject == f"Your Minty free trial ends {expected}"
 
 
 def test_the_two_blocked_trial_states_now_read_identically(app, db_session, mail):
@@ -455,19 +460,19 @@ def test_the_trial_date_is_the_day_on_the_companys_calendar(app, db_session, mai
     with app.app_context():
         payer = _make_payer(db_session)
         for key, zone, date_line, countdown in (
-            ("unset", None, "9 Sep 2026", "in 8 days"),
-            ("london", "Europe/London", "8 Sep 2026", "in 7 days"),
+            ("unset", None, "9 September 2026", "in 8 days"),
+            ("london", "Europe/London", "8 September 2026", "in 7 days"),
             # A zone nobody can resolve is dated in the default, not dropped.
-            ("unknown", "Mars/Olympus", "9 Sep 2026", "in 8 days"),
+            ("unknown", "Mars/Olympus", "9 September 2026", "in 8 days"),
         ):
             notify.notify(payer, notify.TRIAL_ENDING, dedupe_key=key, context={
                 "entity_id": _company(db_session, key, timezone=zone),
                 "entity_name": "Olive Ltd", "codes": ["PETTY_CASH"],
-                "trial_end": trial_end, "needs_card": True,
+                "trial_end": trial_end, "needs_card": True, "checkpoint": "d3",
             })
             message = mail.sent[-1]
             assert date_line in message.html, key
-            assert message.subject == f"Your Minty trial ends {countdown}", key
+            assert message.subject == f"Your Minty free trial ends {countdown}", key
 
 
 def test_links_are_dropped_rather_than_pointed_at_localhost(app, db_session, mail, settings):
@@ -486,9 +491,9 @@ def test_links_are_dropped_rather_than_pointed_at_localhost(app, db_session, mai
 
         html = mail.sent[0].html
         assert "localhost" not in html
-        assert "Go to Manage Subscription" not in html
+        assert "Add a card</a>" not in html
         # The words still carry the message without the button.
-        assert "choose a subscription plan" in html
+        assert "please add a payment card" in html
 
 
 def test_the_images_travel_with_the_message_not_over_http(app, db_session, mail):
@@ -832,21 +837,24 @@ def test_the_shared_business_email_rule():
     assert store.shared_business_email([]) is None
 
 
-def test_the_trial_warning_goes_to_the_companys_business_email(app, db_session, mail):
-    """A trial usually has no billing account yet, so there is no billing email to ask:
-    the company's business email (onboarding step 1), else the payer."""
+def test_the_trial_warning_goes_to_the_subscriber_and_the_business_email_only_without_one(
+    app, db_session, mail
+):
+    """The subscriber's own address - the person who can add the card and activate (the owner,
+    2026-12-21); the company's business email (onboarding step 1) only when they have none."""
     from billing.services import notify
 
     with app.app_context():
-        payer = _make_payer(db_session)
-        for label, email in (("e1", "hello@olive.test"), ("e2", None)):
+        with_address = _make_payer(db_session)
+        without = _make_payer(db_session, email="")
+        for label, payer in (("e1", with_address), ("e2", without)):
             notify.notify(payer, notify.TRIAL_ENDING, dedupe_key=label, context={
-                "entity_id": _company(db_session, label, business_email=email),
+                "entity_id": _company(db_session, label, business_email="hello@olive.test"),
                 "entity_name": "Olive Ltd", "codes": ["PETTY_CASH"],
                 "trial_end": datetime(2026, 9, 1, tzinfo=UTC), "needs_card": True,
             })
 
-        assert [m.to for m in mail.sent] == [["hello@olive.test"], ["payer@test.com"]]
+        assert [m.to for m in mail.sent] == [["payer@test.com"], ["hello@olive.test"]]
 
 
 def test_an_email_naming_no_account_mails_the_payer(app, db_session, mail):
@@ -942,7 +950,7 @@ def test_a_test_redirect_sends_every_email_to_one_address(app, db_session, mail,
         assert [m.to for m in mail.sent] == [["tester@minty.test"]] * 3
         assert [m.cc + m.bcc for m in mail.sent] == [[]] * 3
         assert [m.subject.split("] ")[0] for m in mail.sent] == [
-            "[to: accounts@olive.test", "[to: hello@olive.test", "[to: payer@test.com",
+            "[to: accounts@olive.test", "[to: payer@test.com", "[to: payer@test.com",
         ]
         rows = SubscriptionEmailLog.objects.filter(user_id=str(payer))
         assert {(r.status, r.recipient) for r in rows} == {
@@ -1456,7 +1464,7 @@ def test_a_trial_with_a_subscriber_but_no_payer_warns_the_subscriber(
         result = checkout.notify_trials_ending(days_before=3)
 
         assert result["warned"] == [
-            {"entity_id": entity, "codes": ["PETTY_CASH"], "needs_card": True}
+            {"entity_id": entity, "codes": ["PETTY_CASH"], "checkpoint": "d3", "needs_card": True}
         ]
         log = SubscriptionEmailLog.objects.get(event="trial_ending")
         assert log.user_id == subscriber
@@ -1490,12 +1498,11 @@ def test_a_trial_with_neither_subscriber_nor_payer_is_still_skipped(
         assert mail.sent == []
 
 
-def test_a_trial_started_before_13_nov_is_not_warned_through_its_subscriber(
+def test_a_trial_started_before_13_nov_is_warned_through_its_subscriber_too(
     app, db_session, mail, monkeypatch
 ):
-    """Only trials started since the subscriber rule (2026-11-13) are warned through the
-    subscriber (owner, 2026-11-19). A trial opened before it (the 4 Nov load) can sit on a
-    company that holds a subscriber, but who should hold those companies is not decided."""
+    """Every company has a subscriber (the owner, 2026-12-21), the 4 Nov load included, so the
+    2026-11-19 rule that skipped trials opened before 13 Nov is gone."""
     checkout = pytest.importorskip("billing.services.checkout")
     from minty_db.models import EntityModuleSubscription
 
@@ -1515,9 +1522,8 @@ def test_a_trial_started_before_13_nov_is_not_warned_through_its_subscriber(
 
         result = checkout.notify_trials_ending(days_before=3)
 
-        assert result["warned"] == []
-        assert result["skipped"] == [{"entity_id": entity, "reason": "no_subscriber"}]
-        assert mail.sent == []
+        assert [w["entity_id"] for w in result["warned"]] == [entity]
+        assert [m.to for m in mail.sent] == [["old-creator@test.com"]]
 
 
 def test_an_older_company_that_finishes_setup_now_is_warned_through_its_subscriber(
@@ -1580,7 +1586,8 @@ def test_a_card_on_another_company_does_not_count_as_this_trials_card(
         result = checkout.notify_trials_ending(days_before=3)
 
         assert result["warned"] == [
-            {"entity_id": entity, "codes": ["PAYMENT_REQUEST"], "needs_card": True}
+            {"entity_id": entity, "codes": ["PAYMENT_REQUEST"], "checkpoint": "d3",
+             "needs_card": True}
         ]
 
 

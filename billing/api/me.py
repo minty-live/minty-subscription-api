@@ -43,6 +43,8 @@ me_router = Router(auth=SelfBearerAuth())
 ROUTES = (
     ("GET", "/subscriptions"),
     ("GET", "/subscriptions/subscriber-options"),
+    ("GET", "/subscriptions/trial-reminder"),  # the hub's trial-ending pop-up (2026-12-21)
+    ("POST", "/subscriptions/trial-reminder/dismiss"),  # its Remind me later / Got it
     ("POST", "/subscriptions/transfer/invite"),  # invites through accounts-api (core/flask_client.py)
     ("POST", "/subscriptions/transfer"),
     ("POST", "/subscriptions/transfer/respond"),
@@ -135,6 +137,47 @@ def my_subscriber_options(request):
             404,
         )
     return respond(payload)
+
+
+# --- The trial-ending reminder (the owner, 2026-12-21) -------------------------------
+
+
+@me_router.get("/subscriptions/trial-reminder", summary="The trial-ending pop-up's companies")
+def my_trial_reminder(request):
+    """``{"companies": [{id, name, trial_ends_on, checkpoint, is_subscriber, subscriber_name}]}``:
+    the caller's companies whose trial will not convert and is at a checkpoint (D-7, D-3, D-1),
+    where they are the subscriber or accountant and up, minus the checkpoints they closed
+    (``trial_reminders.companies_for``). Advisory: a failure answers no companies, logged - the
+    company list must still open."""
+    from billing.services import trial_reminders
+
+    uid = user_id(request)
+    try:
+        companies = trial_reminders.public(trial_reminders.companies_for(uid))
+    except Exception:
+        logger.exception("trial reminder read failed for user {}", uid)
+        companies = []
+    return respond({"companies": companies})
+
+
+@me_router.post("/subscriptions/trial-reminder/dismiss", summary="Close the trial-ending pop-up")
+def my_trial_reminder_dismiss(request):
+    """``{"entity_ids": [...]}`` -> ``{"closed": [...]}``: the pop-up stays closed for these
+    companies until their next checkpoint, on every device. Only companies in the caller's
+    reminder right now are closed; the rest are ignored. 400 when ``entity_ids`` is not a
+    non-empty list."""
+    from billing.services import trial_reminders
+
+    uid = user_id(request)
+    ids = body(request).get("entity_ids")
+    if not isinstance(ids, list) or not ids or not all(isinstance(i, str) for i in ids):
+        return error("entity_ids is required", 400)
+    try:
+        closed = trial_reminders.dismiss(uid, ids[:100])
+    except Exception:
+        logger.exception("trial reminder dismiss failed for user {}", uid)
+        return error("Something got stuck on my end!", 500)
+    return respond({"closed": closed})
 
 
 # --- Handovers ------------------------------------------------------------------------

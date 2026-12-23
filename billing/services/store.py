@@ -59,6 +59,7 @@ from billing.services.constants import (
     PHASE_ACTIVE,
     PHASE_PAST_DUE,
     PHASE_SCHEDULED_CANCEL,
+    PHASE_SUSPENDED,
     PHASE_TRIAL,
 )
 
@@ -557,6 +558,31 @@ def billing_cycle_for_user(user_id) -> tuple[datetime | None, str | None]:
     return row.anchor_at, row.currency
 
 
+def move_billing_anchor(user_id, anchor_at: datetime) -> None:
+    """Move the payer's anchor to ``anchor_at`` - ONLY when nothing of theirs is running.
+
+    The one exception to "the anchor never moves" (``start_billing_cycle``), the owner's rule
+    3/4 of 2026-12-21: a suspended module coming back after its next billing date starts a new
+    full month from that day, and the billing date moves with it - but only when it is the
+    payer's only paid module coming back, so no other company's cycle is redrawn. Every past
+    period is safe: each invoice carries its own ``period_start`` / ``period_end``.
+
+    Raises ``ValueError`` when any paid module of the payer is active, past due or cancelling,
+    and when the payer has no cycle at all.
+    """
+    running = EntityModuleSubscription.objects.filter(
+        payer_user_id=str(user_id),
+        first_billed_at__isnull=False,
+        phase__in=(PHASE_ACTIVE, PHASE_PAST_DUE, PHASE_SCHEDULED_CANCEL),
+    ).exists()
+    if running:
+        raise ValueError(f"payer {user_id} has a paid module running; the anchor stays")
+    moved = UserStripeCustomer.objects.filter(user_id=str(user_id)).update(anchor_at=anchor_at)
+    if not moved:
+        raise ValueError(f"payer {user_id} has no billing cycle to move")
+    logger.info("billing: payer {} anchor moved to {}", user_id, anchor_at.isoformat())
+
+
 def start_billing_cycle(user_id, anchor_at: datetime, currency: str) -> None:
     """Record the payer's FIRST anchor. Never moves an existing one.
 
@@ -995,6 +1021,20 @@ def group_is_past_due(group: PayerBillingGroup) -> bool:
         entity_id__in=sorted(entity_ids),
         payer_user_id=str(group.payer_user_id),
         phase=PHASE_PAST_DUE,
+    ).exists()
+
+
+def group_owes(group: PayerBillingGroup) -> bool:
+    """This account owes something a card change would charge: it is past due
+    (``group_is_past_due``), or one of its companies is suspended for non-payment (the owner,
+    2026-12-21: its failed month is still due)."""
+    if group_is_past_due(group):
+        return True
+    entity_ids = entity_ids_in_group(group.id)
+    return bool(entity_ids) and EntityModuleSubscription.objects.filter(
+        entity_id__in=sorted(entity_ids),
+        payer_user_id=str(group.payer_user_id),
+        phase=PHASE_SUSPENDED,
     ).exists()
 
 

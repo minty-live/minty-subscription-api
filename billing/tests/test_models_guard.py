@@ -35,6 +35,7 @@ SUBSCRIPTION_TABLES = {
     "subscription_audit_log",
     "subscription_arrears",  # unpaid days of a terminated module, owner 2026-12-12
     "subscription_email_log",
+    "notice_dismissal",  # the trial-ending pop-up's closes, owner 2026-12-21
 }
 READ_ONLY_TABLES = {
     "user",

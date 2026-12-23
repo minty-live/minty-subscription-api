@@ -351,8 +351,13 @@ def line_description(entity_name: str, product_name: str, *, kind: str = "full",
         return f"{label} (unused time)"
     if kind in ("full", "remaining"):
         return label
+    if kind == "failed_period":
+        # The month a suspended module's renewal failed for, charged in full when it comes back
+        # after its next billing date (the owner, 2026-12-21; ``reactivation.py``).
+        return f"{label} (suspended period)"
     if kind == "arrears":
-        # Days a terminated module used while past due, charged when it is reactivated.
+        # 2026-12-12 - 2026-12-21: the unpaid days of a terminated module, on the reactivation
+        # invoices of that rule (kept so a re-issued one still describes itself).
         return f"{label} (unpaid days)"
     raise ValueError(f"unknown line kind {kind!r}")
 

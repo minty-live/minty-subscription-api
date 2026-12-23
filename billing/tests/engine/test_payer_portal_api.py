@@ -156,28 +156,33 @@ def test_lapsed_paid_module_reads_ended_not_not_subscribed(app):
 
 
 def test_a_module_cut_off_early_prints_no_date_rather_than_the_accounts(app):
-    """Terminated on the spot: ``cancelled``, access cut, no ``app_access_until`` of its own.
-    The last date to fall back on was the billing ACCOUNT's paid-through - still ahead,
-    because the account renews for its other companies - so the list read "Ended 18 Oct
+    """Suspended (the owner, 2026-12-21; was ``cancelled``): access cut, no ``app_access_until``
+    of its own. The last date to fall back on was the billing ACCOUNT's paid-through - still
+    ahead, because the account renews for its other companies - so the list read "Ended 18 Oct
     2026", a date to come under a word that says it is past. It prints none instead."""
     from billing.services import portal
 
     state = _state(
-        _row("PETTY_CASH", "cancelled", first_billed_at=NOW - timedelta(days=60)),
+        _row("PETTY_CASH", "suspended", first_billed_at=NOW - timedelta(days=60)),
         paid_through=NOW + timedelta(days=23),
     )
     assert state["status"] == portal.STATUS_ENDED
+    assert portal.STATUS_LABELS[state["status"]] == "suspended"
     assert state["date"] is None
     assert state["date_label"] is None
 
-    # Its own access end, once passed, is still printed.
+    assert state["suspended"] is True
+
+    # The customer's own cancellation that ran out is ended too, but "Cancelled" - never
+    # "Suspended" - with its own access end once passed.
     until = NOW - timedelta(days=4)
     ran_out = _state(
         _row("PETTY_CASH", "cancelled", first_billed_at=NOW - timedelta(days=60),
              app_access_until=until),
         paid_through=NOW + timedelta(days=23),
     )
-    assert (ran_out["date_label"], ran_out["date"]) == ("Suspended", until)
+    assert ran_out["status"] == portal.STATUS_ENDED and ran_out["suspended"] is False
+    assert (ran_out["date_label"], ran_out["date"]) == ("Cancelled", until)
 
 
 def test_a_trial_that_ran_out_says_so_rather_than_just_ended(app):
@@ -1003,7 +1008,9 @@ def subscriber_options(app, monkeypatch):
         monkeypatch.setattr(sub_store, "payer_for_entity", lambda _e: payer_id)
         if members is not None:
             monkeypatch.setattr(
-                portal, "_member_candidates", lambda _e: [portal._person(m) for m in members]
+                portal,
+                "_member_candidates",
+                lambda _e, _viewer=None: [portal._person(m) for m in members],
             )
         return portal
 

@@ -26,6 +26,7 @@ Every router is live (Part 2 step 3); ``billing/tests/test_contract.py`` pins th
 
 from django.http import JsonResponse
 from django.urls import path
+from minty_shared.django.ui_events import note_errors_of
 from ninja import NinjaAPI
 
 from core.auth import BearerAuth
@@ -43,6 +44,7 @@ api = NinjaAPI(
 )
 
 register_exception_handlers(api)
+note_errors_of(api)  # api_error rows name the exception (minty_shared.django.ui_events)
 
 from billing import internal  # noqa: E402
 from billing.api.me import me_router  # noqa: E402

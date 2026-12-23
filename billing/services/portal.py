@@ -29,13 +29,16 @@ import re
 from datetime import UTC, datetime
 
 from minty_db.models import CountryInfo, Entity, EntityFunction, User
+from minty_shared.staff import hides, shown_person
 
 from billing.services import display
 from billing.services._log import logger
 from billing.services.constants import (
     PHASE_ACTIVE,
+    PHASE_CANCELLED,
     PHASE_PAST_DUE,
     PHASE_SCHEDULED_CANCEL,
+    PHASE_SUSPENDED,
     PHASE_TRIAL,
 )
 from billing.services.entity_modules import MODULE_CODES
@@ -238,6 +241,24 @@ def failed_bills_by_account(user_id, account_ids) -> dict[str, dict]:
     return bills
 
 
+def _with_suspended_due(group, failed_bill: dict | None) -> dict | None:
+    """``failed_bill`` plus what the card's suspended companies owe on top of their unpaid
+    renewals - rule 4's new month once past their next billing date, a written-off month
+    (``reactivation.suspended_extra_due``) - so "Due Immediately" and the card-change confirm name what the charge
+    takes (the owner, 2026-12-21)."""
+    from billing.services import reactivation
+    from billing.services import store as sub_store
+
+    extra = reactivation.suspended_extra_due(group)
+    if not extra:
+        return failed_bill
+    total = int((failed_bill or {}).get("amount_minor") or 0) + extra
+    currency = (failed_bill or {}).get("currency") or (
+        (sub_store.billing_cycle_for_user(group.payer_user_id)[1] or "").upper()
+    )
+    return {"amount": _money(total, currency), "amount_minor": total, "currency": currency}
+
+
 def _module_names() -> dict[str, str]:
     """Display name per canonical module code, from the catalog.
 
@@ -372,11 +393,17 @@ def _module_state(row, *, now, paid_through, grace_days, told=True) -> dict:
     stopped = app_access_until or trial_end or ends
     if stopped is not None and stopped > now:
         stopped = None
+    # Both are ``ended`` (Reactivate brings either back), told apart by ``suspended`` (the owner,
+    # 2026-12-21): the customer's own cancellation ran out (``cancelled``) reads "Cancelled", never
+    # "Suspended"; anything else that lapsed was not paid for (``suspended``, or a paid period run
+    # out before the sweep moved it).
+    suspended = phase != PHASE_CANCELLED
     return {
         "status": STATUS_ENDED,
         "date": stopped,
         # The word the list shows for it (owner, 2026-12-12): Suspended, never Ended.
-        "date_label": "Suspended" if stopped is not None else None,
+        "date_label": ("Suspended" if suspended else "Cancelled") if stopped is not None else None,
+        "suspended": suspended,
     }
 
 
@@ -450,6 +477,16 @@ def _person(user, user_id=None) -> dict:
             or (getattr(user, "username", "") or "").strip()
         ),
     }
+
+
+def _shown(viewer, user, person: dict, *, subscriber=None) -> dict:
+    """``person`` (``_person``'s dict for ``user``) as ``viewer`` may see it: one of Minty's own
+    is "Minty Support" with no address to a customer (the owner, 2026-12-21), unless they are
+    ``subscriber``, the entity's subscriber, who is never hidden from it (2026-12-22)."""
+    name, email = shown_person(
+        viewer, user, person["name"], person["email"], subscriber=subscriber
+    )
+    return {**person, "name": name, "email": email}
 
 
 def _member_companies(user_id) -> dict[str, dict]:
@@ -611,7 +648,16 @@ def build_payer_subscriptions(
             return subscriber
         if company["subscriber"] is None:
             return None
-        return _person(other_payers.get(company["subscriber"]), company["subscriber"])
+        holder = other_payers.get(company["subscriber"])
+        # Named as the viewer may see them, BEFORE search and sort read the row. This is the
+        # entity's subscriber, whom its members always see and find, one of Minty's own
+        # included (the owner, 2026-12-22).
+        return _shown(
+            payer,
+            holder,
+            _person(holder, company["subscriber"]),
+            subscriber=company["subscriber"],
+        )
     # The account-level figure for the summary block: the earliest date anything on this
     # payer's account is paid through. (F5: the summary used to read the LAST company's
     # per-card ``paid_through`` from the loop below - undefined for a payer with no
@@ -647,6 +693,9 @@ def build_payer_subscriptions(
                     "date_label": state["date_label"],
                     "date": _fmt(state["date"]),
                     "date_iso": _iso(state["date"]),
+                    # An ended module suspended for non-payment, as opposed to a cancellation
+                    # that ran out (the owner, 2026-12-21).
+                    "suspended": bool(state.get("suspended")),
                     # Kept unformatted for the sort below and stripped before the
                     # response is returned.
                     "_date": state["date"],
@@ -776,9 +825,10 @@ def build_payer_subscriptions(
 # filter.
 
 
-def _member_candidates(entity_id) -> list[dict]:
+def _member_candidates(entity_id, viewer=None) -> list[dict]:
     """Approved members of ``entity_id`` with live accounts, each with ``role`` and
-    ``is_admin`` (``role_at_least(..., admin)``: a super_admin is an admin too)."""
+    ``is_admin`` (``role_at_least(..., admin)``: a super_admin is an admin too). Minty's own
+    people are left out unless ``viewer`` is one of them (the owner, 2026-12-21)."""
     from minty_db.models import UserEntity
 
     from core.policy import Role, role_at_least
@@ -798,7 +848,10 @@ def _member_candidates(entity_id) -> list[dict]:
         rows = [
             (people[uid], role)
             for uid, role in memberships
-            if uid in people and people[uid].approved is True
+            if uid in people
+            and people[uid].approved is True
+            # One company's members, already read in full: Minty's own are dropped here.
+            and not hides(viewer, people[uid])
         ]
     except Exception:
         logger.exception("portal: could not read members of entity %s", entity_id)
@@ -837,7 +890,8 @@ def build_subscriber_options(user_id, entity_id) -> dict | None:
     if payer_id is None or str(payer_id) != str(user_id):
         return None
 
-    current = _person(_by_pk(User, payer_id), payer_id)
+    viewer = _by_pk(User, payer_id)  # the caller: checked above to be the subscriber
+    current = _person(viewer, payer_id)
 
     # The day this company's money runs to - the footer's "paid up until ...". Advisory, like
     # the pending read below: the screen renders without it (the sentence is simply left off),
@@ -853,7 +907,7 @@ def build_subscriber_options(user_id, entity_id) -> dict | None:
     # entity at all. A list missing the person the banner says is being billed
     # contradicts the banner.
     rest = sorted(
-        (c for c in _member_candidates(entity.id) if c["id"] != current["id"]),
+        (c for c in _member_candidates(entity.id, viewer) if c["id"] != current["id"]),
         key=lambda c: (c["name"] or c["email"] or "").lower(),
     )
 
@@ -922,6 +976,11 @@ def build_subscriber_options(user_id, entity_id) -> dict | None:
             logger.exception("portal: could not price a handover for %s", entity.id)
             blockers, quotes, inherited = [], {}, {}
 
+    # Who a pending offer went to, as the caller may see them (the owner, 2026-12-21).
+    to_name, to_email = (
+        transfers.shown_recipient(pending, viewer) if pending is not None else ("", "")
+    )
+
     return {
         "entity": {"entity_id": str(entity.id), "entity_name": entity.name or ""},
         # The day the outgoing payer's money stops covering the company. It is a fact about
@@ -950,9 +1009,9 @@ def build_subscriber_options(user_id, entity_id) -> dict | None:
                 "id": pending.id,
                 "to_user_id": pending.to_user_id,
                 # Named here: an invitee (invite + transfer) is on no list until they join.
-                "to_name": transfers._recipient_name(pending),
+                "to_name": to_name,
                 # Their address, said beside the name (07-C, the owner 2026-12-14).
-                "to_email": transfers.recipient_email(pending),
+                "to_email": to_email,
                 "status": pending.status,
                 "since": pending.created_at,
             }
@@ -1010,6 +1069,9 @@ def invite_and_transfer(user_id, entity_id, email: str, *, send) -> tuple[bool, 
     user = _by_pk(User, user_id)
     if not has_permission(user, Permission.USER_INVITE, str(entity.id)):
         return False, "You don't have permission to invite people to this entity.", None
+    if hides(user, {"email": address}):
+        # One of Minty's team, in or not: a customer cannot invite them (the owner, 2026-12-21).
+        return False, transfers.TEAM_ADDRESS_REFUSED, None
 
     # A member already? Matched the way the invitation would be (accounts-api
     # ``create_invitation``: email, then username), case ignored.
@@ -1234,7 +1296,8 @@ def _event(lines) -> str:
 
     if not charged:
         return "credit"
-    if "arrears" in kinds:
+    # "arrears" = the 2026-12-12 unpaid days, on reactivation invoices issued before 2026-12-21.
+    if "failed_period" in kinds or "arrears" in kinds:
         return "reactivation"
     if "unused" in kinds and "remaining" in kinds:
         return "upgrade"
@@ -1873,13 +1936,19 @@ def build_billing_accounts(user_id, *, countries: bool = False) -> dict:
                 {
                     "entity_id": entity_id,
                     "entity_name": names.get(entity_id, ""),
-                    "past_due": told and PHASE_PAST_DUE in phases.get(entity_id, set()),
+                    # A suspended company owes too (the owner, 2026-12-21): its failed month.
+                    "past_due": (told and PHASE_PAST_DUE in phases.get(entity_id, set()))
+                    or PHASE_SUSPENDED in phases.get(entity_id, set()),
+                    "suspended": PHASE_SUSPENDED in phases.get(entity_id, set()),
                 }
                 for entity_id in on_account.get(str(group.id), [])
             ),
             key=lambda company: (company["entity_name"] or "").lower(),
         )
         in_dunning = group.dunning_started_at is not None
+        failed_bill = failed_bills.get(str(group.id))
+        if any(c["suspended"] for c in companies):
+            failed_bill = _with_suspended_due(group, failed_bill)
         accounts.append(
             {
                 "id": str(group.id),
@@ -1903,7 +1972,7 @@ def build_billing_accounts(user_id, *, countries: bool = False) -> dict:
                 "in_dunning": in_dunning,
                 "past_due": in_dunning or any(c["past_due"] for c in companies),
                 "next_bill": next_bill_for_account(user_id, group.id, anchor, when),
-                "failed_bill": failed_bills.get(str(group.id)),
+                "failed_bill": failed_bill,
             }
         )
 

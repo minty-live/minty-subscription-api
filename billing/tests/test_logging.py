@@ -17,7 +17,7 @@ from billing.tests.conftest import make_token
 
 pytestmark = pytest.mark.django_db
 
-HEX8 = re.compile(r"[0-9a-f]{8}")
+HEX32 = re.compile(r"[0-9a-f]{32}")  # a new trace is a UUID's 32 hex digits (minty-shared v0.39)
 
 
 class _Capture(logging.Handler):
@@ -66,7 +66,7 @@ def test_well_formed_trace_is_kept_and_echoed(client, lines):
 def test_a_missing_or_malformed_trace_is_replaced(client, lines, incoming):
     headers = {"HTTP_X_REQUEST_ID": incoming} if incoming is not None else {}
     res = client.get("/healthz", **headers)
-    assert HEX8.fullmatch(res["X-Request-ID"])
+    assert HEX32.fullmatch(res["X-Request-ID"])
     assert _access(lines).trace == res["X-Request-ID"]
 
 
@@ -140,7 +140,7 @@ def test_each_scheduler_pass_has_its_own_trace(monkeypatch):
     scheduler.run_pass_now(mode=scheduler.LIGHT)
     scheduler.run_pass_now(mode=scheduler.FULL)
     assert [s["step"] for s in seen] == ["scheduler.light", "scheduler.full"]
-    assert all(HEX8.fullmatch(s["trace"]) for s in seen)
+    assert all(HEX32.fullmatch(s["trace"]) for s in seen)
     assert seen[0]["trace"] != seen[1]["trace"]
     assert logctx.current()["trace"] == "-"
 

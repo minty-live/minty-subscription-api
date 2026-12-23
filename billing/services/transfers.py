@@ -50,6 +50,7 @@ from datetime import UTC, datetime, timedelta
 
 from django.db import IntegrityError, transaction
 from minty_db.models import Invitation, SubscriptionTransfer, User, UserEntity
+from minty_shared.staff import hides, shown_person
 
 from billing.services import access, clock, store
 from billing.services._log import logger
@@ -265,6 +266,12 @@ WRONG_ADDRESS = (
     "Sign in with the address it was sent to."
 )
 
+NOT_A_MEMBER = "That person isn't a member of this entity any more."
+
+#: A customer inviting an address on Minty's own domains (the owner, 2026-12-21): accounts-api's
+#: sentence, the same whether or not that person is already in, so it reveals nothing.
+TEAM_ADDRESS_REFUSED = "This address can't be invited. Contact Minty Support if you need help."
+
 _FATAL_PREFIXES = (
     "Only the person currently being billed",
     "Only the entity's subscriber",
@@ -324,6 +331,7 @@ def unseen_outcomes(from_user_id, *, limit: int = 5) -> list[dict]:
             outcome_seen_at__isnull=True,
         ).order_by("responded_at", "created_at")[:limit]
     )
+    viewer = store._by_pk(User, from_user_id)
     out = []
     for offer in rows:
         entity = store._by_pk(Entity, offer.entity_id)
@@ -334,7 +342,7 @@ def unseen_outcomes(from_user_id, *, limit: int = 5) -> list[dict]:
             "status": offer.status,
             # The other party, named - the modal's title is "<Name> declined the transfer",
             # and an outcome that cannot name anybody is a worse sentence than none.
-            "who": _recipient_name(offer),
+            "who": shown_recipient(offer, viewer)[0],
             "responded_at": offer.responded_at,
         })
     return out
@@ -464,6 +472,7 @@ def incoming_transfers_payload(user_id) -> list[dict]:
     """
     from minty_db.models import Entity
 
+    viewer = store._by_pk(User, user_id)
     out = []
     for offer in incoming_transfers(user_id):
         entity = store._by_pk(Entity, offer.entity_id)
@@ -478,7 +487,7 @@ def incoming_transfers_payload(user_id) -> list[dict]:
             quote = None
         out.append(
             {
-                **_as_dict(offer),
+                **_as_dict(offer, viewer),
                 "entity_name": getattr(entity, "name", None) or "",
                 # Where the company's subscription can be looked at before answering.
                 # A PATH, not a URL, and built here rather than in the frontend for the
@@ -486,7 +495,14 @@ def incoming_transfers_payload(user_id) -> list[dict]:
                 # MODULE_VIEW gates it at CASHIER, so the admin being asked to pay can
                 # read it — deciding is not the same as managing.
                 "settings_path": f"/entity/settings/module/{offer.entity_id}",
-                "from_name": _display_name(asker),
+                # One of Minty's own is "Minty Support" to a customer (the owner, 2026-12-21),
+                # unless they are the entity's subscriber (2026-12-22).
+                "from_name": shown_person(
+                    viewer,
+                    asker,
+                    _display_name(asker),
+                    subscriber=store.subscriber_for_entity(offer.entity_id),
+                )[0],
                 # False when nobody has confirmed this company's billing yet (owner,
                 # 2026-11-13): accepting only makes the recipient its subscriber - no billing
                 # account is asked for, nothing is charged, and they confirm billing when they
@@ -541,6 +557,35 @@ def _recipient_name(offer) -> str:
         return _display_name(store._by_pk(User, offer.to_user_id))
     invitation = store._by_pk(Invitation, offer.invitation_id) if offer.invitation_id else None
     return (getattr(invitation, "email", None) or "").strip() or "an admin"
+
+
+def _recipient_person(offer):
+    """Who the offer went to, to judge whether they are one of Minty's own: their user row, or
+    - before an invitee has an account - the invited address."""
+    if offer.to_user_id:
+        return store._by_pk(User, offer.to_user_id)
+    invitation = store._by_pk(Invitation, offer.invitation_id) if offer.invitation_id else None
+    return {"email": invitation.email} if invitation is not None else None
+
+
+def shown_recipient(offer, viewer) -> tuple[str, str]:
+    """``(name, email)`` of whom the offer went to, as ``viewer`` may see them: "Minty Support"
+    and no address when they are one of Minty's own and the viewer is not (the owner,
+    2026-12-21) - unless they are the entity's subscriber now, having accepted (2026-12-22)."""
+    return shown_person(
+        viewer,
+        _recipient_person(offer),
+        _recipient_name(offer),
+        recipient_email(offer),
+        subscriber=store.subscriber_for_entity(offer.entity_id),
+    )
+
+
+def hidden_from(viewer_id, person_id) -> bool:
+    """Whether ``person_id`` is one of Minty's own and ``viewer_id`` a customer, to whom they do
+    not exist (the owner, 2026-12-21: acting on one by id gets the answer an unknown one does)."""
+    person = store._by_pk(User, person_id) if person_id else None
+    return person is not None and hides(store._by_pk(User, viewer_id), person)
 
 
 def _display_name(person) -> str:
@@ -719,6 +764,10 @@ def offer_check(
     could not be made (``check_recipient=False``: there is no invitation to check yet)."""
     if to_user_id is not None and str(user_id) == str(to_user_id):
         return "You're already the one being billed for this entity."
+    if to_user_id is not None and hidden_from(user_id, to_user_id):
+        # One of Minty's own does not exist for a customer (the owner, 2026-12-21): the very
+        # answer a non-member gets, so the reply gives nothing away.
+        return NOT_A_MEMBER
     reasons = transfer_blockers(
         entity_id,
         from_user_id=user_id,
@@ -779,7 +828,7 @@ def offer_transfer(
 
     _record(offer, AUDIT_TRANSFER_OFFERED, actor=user_id, outcome=OUTCOME_SUCCEEDED)
     _notify(offer, "requested")
-    return True, "The handover request has been sent.", _as_dict(offer)
+    return True, "The handover request has been sent.", _as_dict(offer, store._by_pk(User, user_id))
 
 
 def cancel_transfer(user_id, transfer_id) -> tuple[bool, str]:
@@ -1316,7 +1365,11 @@ def _complete(offer, *, actor_user_id, now) -> tuple[bool, str, dict | None]:
         "transfer: entity {} moved from payer {} to {} (covered to {})",
         entity_id, from_user_id, to_user_id, offer.accepted_billed_through,
     )
-    return True, "You're now the subscriber for this entity.", _as_dict(offer)
+    return (
+        True,
+        "You're now the subscriber for this entity.",
+        _as_dict(offer, store._by_pk(User, actor_user_id)),
+    )
 
 
 def _complete_unconfirmed(offer, *, actor_user_id, now) -> tuple[bool, str, dict | None]:
@@ -1370,7 +1423,11 @@ def _complete_unconfirmed(offer, *, actor_user_id, now) -> tuple[bool, str, dict
         "transfer: entity {} (billing not confirmed) handed from subscriber {} to {}",
         entity_id, from_user_id, to_user_id,
     )
-    return True, "You're now the subscriber for this entity.", _as_dict(offer)
+    return (
+        True,
+        "You're now the subscriber for this entity.",
+        _as_dict(offer, store._by_pk(User, actor_user_id)),
+    )
 
 
 # --- the deferred charge --------------------------------------------------------------
@@ -1998,16 +2055,32 @@ def _notify(offer, kind: str, *, resend: bool = False) -> None:
         from minty_db.models import Entity
 
         entity = store._by_pk(Entity, offer.entity_id)
+        people = {
+            "from_name": store._by_pk(User, offer.from_user_id),
+            "to_name": _recipient_person(offer),
+        }
+        # Who reads it: the person asked (or the invited address), else the payer who asked.
+        # One of Minty's own is "Minty Support" to a customer (the owner, 2026-12-21), unless
+        # they are the entity's subscriber as it is sent (2026-12-22): the sender of a request,
+        # the recipient of an accepted one.
+        reader = people["to_name"] if kind == "requested" else people["from_name"]
+        subscriber = store.subscriber_for_entity(offer.entity_id)
         names = {}
-        for key, uid in (("from_name", offer.from_user_id), ("to_name", offer.to_user_id)):
-            person = store._by_pk(User, uid) if uid else None
-            names[key] = (
+        for key, person in people.items():
+            if not isinstance(person, User):
+                person = None  # an invitee: named by the address the invitation went to
+            names[key] = shown_person(
+                reader,
+                people[key],
                 " ".join(
-                    filter(None, [getattr(person, "first_name", ""), getattr(person, "last_name", "")])
+                    filter(
+                        None, [getattr(person, "first_name", ""), getattr(person, "last_name", "")]
+                    )
                 ).strip()
                 or getattr(person, "username", None)
-                or (_recipient_name(offer) if key == "to_name" else "an admin")
-            )
+                or (_recipient_name(offer) if key == "to_name" else "an admin"),
+                subscriber=subscriber,
+            )[0]
         # Names who the button is for (``notify.recipient_hint``): opened while someone else
         # is signed in, accounts-api asks instead of landing in that person's portal.
         link = notifier.portal_url(path, for_user=recipient)
@@ -2077,14 +2150,15 @@ def _record(offer, action, *, actor, outcome, note=None) -> None:
         logger.exception("transfer: could not record {} for {}", action, offer.id)
 
 
-def _as_dict(offer) -> dict:
+def _as_dict(offer, viewer) -> dict:
+    """The offer for ``viewer`` (their user row): its recipient named as they may see them."""
     return {
         "id": offer.id,
         "entity_id": offer.entity_id,
         "from_user_id": offer.from_user_id,
         "to_user_id": offer.to_user_id,
         # Who it went to, for an offer whose recipient has no account yet (invite + transfer).
-        "to_name": _recipient_name(offer),
+        "to_name": shown_recipient(offer, viewer)[0],
         "invitation_id": offer.invitation_id,
         "status": offer.status,
         "expires_at": offer.expires_at,
@@ -2130,7 +2204,7 @@ def _blockers_recipient(entity_id, to_user_id, invitation_id=None) -> list[str]:
     if membership is None:
         invitation = store._by_pk(Invitation, invitation_id) if invitation_id else None
         if invitation is None:
-            reasons.append("That person isn't a member of this entity any more.")
+            reasons.append(NOT_A_MEMBER)
             return reasons
         if str(invitation.status) != "pending":
             reasons.append("That invitation was withdrawn, so the handover can't go ahead.")

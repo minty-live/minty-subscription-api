@@ -227,6 +227,37 @@ holds on `me` `billing/payment-methods/confirm` (with or without `billing_group_
 on `onboarding` `billing/payment-methods/confirm` and `POST billing/accounts` (both before
 anything is written or attached). Stored rows are not rewritten.
 
+**Minty's own team is invisible to customers** (the owner, 2026-12-21; `minty_shared.staff`,
+minty-shared v0.37). A person whose `email`, `username` or `xero_email` is on
+`@oliveandvinehk.com` or `@dailyminty.com` (exact domain, case ignored) is one of the team; a
+viewer who is not - judged by their own user row, never by anything the client sends - is a
+customer. Nothing stored changes; only what a customer is sent:
+
+- `GET /me/subscriptions/subscriber-options`: the team are not among the `candidates`
+  (`portal._member_candidates(entity, viewer)`); a `pending_transfer` to one has `to_name` "Minty
+  Support" and `to_email` "" (an invitation to a team address counts too).
+- `POST /me/subscriptions/transfer` naming one of the team in `to_user`: the very answer a
+  non-member gets, **422** "That person isn't a member of this entity any more." (`offer_check`
+  asks `transfers.hidden_from` first) - nothing is written, and the reply gives nothing away. "Invite
+  someone new" with any team address, already in the entity or not, is refused with accounts-api's
+  sentence "This address can't be invited. Contact Minty Support if you need help."
+  (`transfers.TEAM_ADDRESS_REFUSED`; nothing sent, nothing written, nothing revealed). An offer to the team made before 2026-12-21 still shows them as "Minty Support".
+- Wherever something names one of the team, a customer reads `name` "Minty Support" and `email`
+  "" (`shown_person`): `from_name` on `GET /me/subscriptions/transfers`, `who` in
+  `transfer_outcomes`, the `to_name` of an offer returned to its sender, and the handover emails'
+  `from_name` / `to_name` when the email's reader is a customer. Ids are unchanged.
+- **The entity's subscriber is never hidden from that entity** (the owner, 2026-12-22;
+  minty-shared v0.40's `subscriber=`): a team member who is `store.subscriber_for_entity` (the
+  payer once billing is confirmed, else `entities.subscriber_user_id`) is named with their real
+  name and email everywhere - the subscriber on `GET /me/subscriptions` (and `q` and the sort find
+  them by it), `payer` on `GET /entities/{id}/modules` and `GET
+  /entities/{id}/subscription-notice`, `subscriber_name` on the trial reminder, and in the
+  handover reads and emails above whenever the person named is the subscriber at that moment (the
+  sender of a request; a recipient once they have accepted). Anyone who is not the current
+  subscriber stays hidden: a pending offer's recipient, one who declined, a former subscriber once
+  it has moved on. The candidates, the non-member answer and the invite refusal are unchanged.
+- The team see everyone as before.
+
 ### `me` — the payer portal (`/api/me`, `SelfBearerAuth`)
 
 | Method | Path | Flask origin (`routes/portal.py`) | Answers |
@@ -240,6 +271,8 @@ anything is written or attached). Stored rows are not rewritten.
 | POST | `/subscriptions/transfer/cancel` | `my_transfer_cancel_api` | withdraw an offer |
 | POST | `/subscriptions/transfer/resend` | — (added 2026-12-14) | 07-C's *Resend request*, `{transfer}`: the same `subscriber_transfer_requested` email again (an invitee: at the invited address, with the invitation link), **no limit** (owner, 2026-12-14). Nothing on the offer changes - `expires_at` and `created_at` stay. Only the person who asked, while `pending` (`cancel_transfer`'s guards; 422 otherwise). Each send has its own dedupe key (`transfer-<id>-requested-resend-<uuid>`) and an audit row `transfer_resent`. `subscriber-options`' `pending_transfer` also carries **`to_email`** (the recipient's address, or the invitation's) for 07-C's "sent to <name> (<email>)" |
 | GET | `/subscriptions/transfers` | `my_transfers_api` | offers made TO me |
+| GET | `/subscriptions/trial-reminder` | — (added 2026-12-21) | the hub's trial-ending pop-up: `{companies: [{id, name, trial_ends_on, checkpoint, is_subscriber, subscriber_name}]}` - my companies whose trial will not convert and is at a checkpoint, where I am the subscriber or accountant and up, minus the checkpoints I closed, earliest end first (`trial_reminders.companies_for`; see "The trial-ending reminder"). A failure answers no companies, logged |
+| POST | `/subscriptions/trial-reminder/dismiss` | — (added 2026-12-21) | its *Remind me later* / *Got it*: `{entity_ids}` → `{closed}`; closes the current checkpoint for the companies in my reminder (the key is worked out by the server; other ids are ignored), one `notice_dismissal` row each. 400 when `entity_ids` is not a non-empty list of strings |
 | GET | `/subscriptions/transfers/{transfer_id}/company` | — (added 2026-12-14) | the offered company's module page model, read by the offer's recipient before they are a member; 404 for anyone else or a closed offer |
 | GET | `/subscriptions/transfers/{transfer_id}/quote` | — (added 2026-12-15) | 07-D's charge: `{quote}` — `transfers.quote_for_offer` → `quote_transfer` priced on `?codes=` (comma-separated, omitted = all) against `?billing_group_id=` (the caller's own account), with `charge_when` (`now` / `renewal` / `paid_through`) and `charge_on` from `charge_timing`, the accept's own rule. `quote` null when nothing ticked is charged for. 404 for anyone else's offer or account, or a closed offer. The inbox rows' `quote` carries the same two fields |
 | GET | `/invoices/{invoice_id}/breakdown` | — (**new**, 2026-09-25) | 08-B's "Billing Breakdown · Download csv": ONE invoice, company by company - a row per line it charged (the subscription, the monthly rate that line was priced at, the days it paid for, what was charged; a credit negative, a zero line left out). The days and rate are the ones the line RECORDED when it was issued (`subscription_invoice_line.period_start` / `period_end` / `unit_amount`, schema item 23, same day - written by whatever priced it: a renewal is the whole period at its plan's price; a mid-period start or upgrade, and the credit for the plan it replaced, run from the change to the period's end; a cancellation extension runs from the paid-through date to its access end at the rate the cancellation priced it at - the marginal step for a module leaving a bundle). An extension priced at two rates recorded none: its row shows the rate its days add up to. A line issued BEFORE then is read back from how its kind is priced (`portal.build_invoice_breakdown`) - an extension's end from the module's `app_access_until` while the row still holds it, left out (null) once a resume has cleared it, never guessed. Someone else's invoice, or a malformed id, is 404; the web writes the CSV |
@@ -343,6 +376,19 @@ A trial continues after its end only when THAT module was confirmed and its cons
 - Onboarding (owner, 2026-12-12): once a card is saved AND billing authorised, the modules picked
   at step 2 are confirmed (`checkout.confirm_onboarding_modules`, source `onboarding`) - at
   finalize, or at a later `/billing/authorize`. Saving a card alone confirms nothing.
+- **Removing the card undoes it** (the user, 2026-12-21): onboarding's `POST /billing/withdraw
+  {entity_id}` (step 2's Remove on the card; subscriber only, 403 "Only this entity's subscriber can
+  change its billing.") runs `checkout.withdraw_onboarding_billing` - the company's nomination
+  goes (`store.clear_nomination_for_entity`; the card and its billing account stay), so
+  `confirmed_payer_for_entity` answers no one and finalize confirms nothing; a running trial
+  already confirmed gets `confirmed_at` cleared, a `cancel` consent row (source `onboarding`) and
+  a `cancel` audit row (phase stays `trial`). The company consent row stays as history. Onboarding's
+  `GET /payment-method` `has_billing_consent` is therefore CONFIRMED billing (consent AND
+  nomination), so All Set offers _Add Payment Now_ again. Idempotent. **A company billed even once
+  is refused** 409 "This entity is already billed. Change its card on the Billing page."
+  (`ALREADY_BILLED_KEEPS_CARD`; security review 2026-12-21): renewals skip a company with no
+  nomination while its module stays on, so taking a paying company off its card would stop it
+  being charged.
 - A handover gives the new payer one `activate` row (source `transfer`) per continuing module.
 - Existing data: `minty_db/schema/patches/2026-12-11_per_module_consent_backfill.sql` keeps
   today's outcome (consented trials confirmed at their consent's time, plus an `activate` row
@@ -387,33 +433,66 @@ these rules by reading the decorator stack with regexes (`test_subscription_paye
 (`billing/tests/api/test_module_settings_api.py`). `restart-quote` also answers GET, as Flask
 served it.
 
-**Reactivating an ENDED paid module (the owner, 2026-12-12; `billing/services/reactivation.py`).**
-An ended paid module is `cancelled` with `first_billed_at` set: terminated when its past-due
-window ran out, or when the days its own cancellation bought ran out. `renew` only un-cancels a
-`scheduled_cancel` row and `restart-*` only buys back lapsed TRIALS, so there was no way back
-for it; the card read "Trial Expired". Now the card says `terminated: true` (and `arrears_owed`,
-minor units) and the hub offers *Reactivate Subscription*:
+**Suspended, and coming back (the owner, 2026-12-21; `billing/services/reactivation.py`;
+replaces 2026-12-12's unpaid days).** A paid module whose past-due window runs out is
+**`suspended`** (minty-db v0.38), never `cancelled`: `cancelled` is only the end of the customer's
+own cancellation. The access sweep writes it (`checkout.terminate_lapsed_module`, audit action
+`suspend` carrying when access ended); the failed renewal stays **due** - not voided, nothing written
+to `subscription_arrears` - and a suspended module grants nothing, is not billed forward (no
+renewal), and is held (`is_subscribed`: Subscribe is refused, Reactivate is the way back). The
+card says `terminated: true` and `suspended: true` ("Subscription Suspended"); `terminated` alone is
+a paid module whose own cancellation ran out (owes nothing). `arrears_owed` is always 0 now, kept
+until the hub stops reading it. The portal lists a suspended company as `ended` ("suspended") and an
+ended cancellation as `cancelled` ("Cancelled").
 
 - `reactivate-quote` (GET `?codes=A,B` or POST `{codes}`; reads only) answers `{codes, currency,
-  lines: [{kind: unpaid_days|new_period|credit, product, period_start, period_end, amount,
+  lines: [{kind: failed_period|new_period|credit, product, period_start, period_end, amount,
   amount_formatted}], total, total_formatted, next_billing_date, monthly, monthly_formatted,
-  label, needs_consent, card}`.
+  label, needs_consent, card}`. Every suspended module of the company comes back together (the
+  failed line is the company's whole plan), so `codes` may name more than asked.
 - `reactivate` (`{codes, confirm}`) without `confirm: true` answers **409** `{error,
-  needs_confirmation: <the quote>}` and changes nothing. With it, it charges ONE invoice on the
-  company's card: a) **unpaid days** (`kind` `arrears`), from the failed period's start to the
-  termination (absent after a plain cancellation); b) the **new period**, from now to the next
-  billing date, prorated at the marginal price beside any module still running
-  (`changes.build_change`). Then the modules are `active` again, the card is paid to that date
-  (the anchor never moves), the arrears are `settled`, and each module gets a new `activate`
-  consent row and a `reactivate` audit row. Answers `{ok, reactivated, charged: <the quote it
-  charged>}`.
-- Refusals: **422** for a code that is not an ended paid module; **402 "Choose a card before
-  reactivating this subscription."** for a company with no card nominated (the hub asks for a
-  billing account, as for `restart-billing`); **402** for a decline (nothing restored, arrears
-  still owed, the attempt's invoice voided, so the customer can try again); **409** while another
-  press's charge is in flight; **503** when the processor failed.
+  needs_confirmation: <the quote>}` and changes nothing. With it:
+  - **rule 3**, before the failed period's end (the next billing date): the failed renewal itself
+    is charged on the company's card (`dunning._charge`, which re-issues one Stripe will no longer
+    collect). No new invoice; the card is paid to that date; the anchor does not move.
+  - **rule 4**, on or after it: ONE invoice - a) the failed month in full (`kind`
+    `failed_period`, the company's own lines of the failed renewal) and b) a new period from now.
+    When no other paid module of the payer is running, b) is a full month and the payer's anchor
+    moves to now (`store.move_billing_anchor`, which refuses while anything paid runs);
+    otherwise b) runs to the current billing date, prorated (`changes.build_change`), and the
+    anchor stays. The days in between are not charged. Once paid, the failed renewal is voided as
+    superseded (a void that fails is logged at ERROR: void it by hand).
+  - a paid module whose own cancellation ran out: the new period only, to the current billing date.
 
-The unpaid days come from `subscription_arrears` (§4), written when the module is terminated.
+  Then the modules are `active`, each gets an `activate` consent row and a `reactivate` audit row
+  (its note names the anchor move). Answers `{ok, reactivated, charged: <the quote it charged>}`.
+- Refusals: **422** for a code that is not an ended paid module; **402 "Choose a card before
+  reactivating this subscription."** with no card nominated; **402** for a decline (nothing
+  changes: the failed renewal stays due, a new invoice is voided); **409** while another press's
+  charge is in flight, and **409 "contact us"** (logged at ERROR) when the failed renewal is
+  **shared with another company** (open question: what one company pays of it) or the company is
+  suspended with no renewal to read; **503** when the processor failed.
+- **A card change charges it (the owner, 2026-12-21).** `store.group_owes` (past due, or a company
+  on the account suspended) makes the account `past_due`, its companies carry `past_due` /
+  `suspended`, and `failed_bill` adds what the suspended companies owe beyond the unpaid invoices
+  (`reactivation.suspended_extra_due`: rule 4's new month, a written-off month), so the hub's
+  confirm ("If you confirm, the total amount due (HKD X) will be charged to this card.") names
+  the charge. Making a card the default, correcting it with `charge_due`, or ADDING one while the
+  account owes (it becomes the default even when the old one still works) charges: past-due
+  invoices (`dunning.settle_account`), then every suspended company (`reactivation
+  .settle_suspended`; a failed renewal shared only by companies suspended on this account is
+  charged whole under rule 3 and all of them come back). `retry` answers `paid | failed |
+  unavailable | not_collectable` and `settled`; a decline changes nothing.
+- **Open questions (owner, 2026-12-21), with today's defaults:** coming back months later still
+  owes the one failed month (+ a new month); a shared failed renewal is refused per company (409);
+  a suspended company keeps its data with no time limit; no new email for "suspended" or "charged
+  on card update" (the dunning notices only).
+- **Before 2026-12-21:** a module terminated for non-payment became `cancelled` (from 2026-12-12
+  with its renewal voided and its unpaid days in `subscription_arrears`). `manage.py
+  backfill_suspended` (dry run; `--apply` writes; needs minty-db v0.38's patch) moves each one whose
+  last phase change was that termination to `suspended` and marks its owed rows `settled` (no
+  invoice: superseded by the full month); coming back charges the written-off renewal's month on a
+  fresh invoice (`reactivation.written_off_renewal`). `backfill_arrears` and `arrears.py` are gone.
 
 The page model (`GET /{entity_id}/modules`): `entity_id`, `entity_name`, `cards` (Flask's card
 dicts key for key — minty-web's `ModuleCard` type — with `period_end` ISO and `access_end_date`
@@ -491,9 +570,10 @@ page down. Stateless: the "show once per session" claim stays Flask's.
 | POST | `/billing/payment-methods/default` | `onboarding_billing_set_default` |
 | GET / POST | `/billing/accounts` | `onboarding_billing_accounts` |
 | POST | `/billing/authorize` | `onboarding_billing_authorize` |
+| POST | `/billing/withdraw` | `onboarding_billing_withdraw` — **new 2026-12-21**: `{entity_id} → {has_billing_consent: false}`; takes the company off the payer's card, undoing `/billing/authorize` (see per-module trial activation) |
 | POST | `/trials/start` | **new** — `{entity_id} → {trial_end}`; what finalize calls. Establishes NO subscriber (2026-10-08) |
 
-Since 2026-10-06 minty-onboarding-api proxies the seven routes above here (not to Flask, whose
+Since 2026-10-06 minty-onboarding-api proxies the routes above here (`/billing/withdraw` since 2026-12-21) (not to Flask, whose
 copies are deleted), forwarding the wizard's onboarding token (`core/subscription_client.py`
 there).
 
@@ -555,8 +635,8 @@ of `Minty/docs/schema/01_schema_rebased.sql`):
 | `user_stripe_customer` | a person's Stripe customer, billing anchor, currency |
 | `subscription_invoice` / `_line` | invoices raised on an account and each company's share; `idempotency_key` is the double-charge guard. A RE-ISSUED invoice (§6) adds two key forms: the replacement claims `refresh-<dead id>` until it takes the period's key, and the dead row keeps `<key>~<dead id>` (`~`, not `-`: `dunning._names_period` reads `<key>-…` as the same period). A REPLAY (`replay_scenarios`) claims renewals as `<key>-<customer[-12:]>` (`renewals.replay_scope`) and leaves them on the dev DB; the renewal run and dunning resolve the period's key through `renewals.claimed_period_key` (plain first, then the scoped form - two exact lookups), so a replayed period is never raised a second time |
 | `subscription_transfer` | change-of-subscriber offers and their outcome; `invitation_id` (v0.32) the admin invitation sent with an invite + transfer offer, whose `to_user_id` is NULL until the invitee signs in |
-| `subscription_arrears` | (minty-db v0.30, the owner 2026-12-12) the unpaid days of a terminated past-due module, one row per failed invoice, company and module: from the failed period's start to when that module's access really ended - the access end the sweep writes on its `terminate` audit row (paid_through + the window in force then; an older row without one: the moment it was terminated), never past the period start + today's window and never past now - the company's line on that invoice prorated by elapsed seconds and split per module by the marginal rule (the last module takes the remainder; modules that ended on different days each prorate their own share). A cancel-extension line counts only the part of it used so far (2026-12-12: a write-off had charged terminated modules to the end of a longer window than they had, and still-cancelling ones their whole extension up front). Written by `arrears.write_off_abandoned`, which the access sweep runs after terminating: it VOIDS the abandoned renewal (at Stripe and locally, so the portal's "Due Immediately" and *Retry* drop it) and records the rows `owed`, once no company on the invoice is still past due (a module the customer cancelled during the window, still `scheduled_cancel`, owes its share then too, plus the used part of any extension line of its own - summed into its one row); a void that fails is tried again on the next sweep. Such a `scheduled_cancel` module that owes is kept through `reactivate` too, never `renew`: `renew` (`reactivate_module`) refuses it with a 409, and `reactivate-quote` / `reactivate` accept it (`reactivation.owing_cancelling_codes`, which also counts what the write-off is about to record): one invoice of its unpaid days and the rest of the period, then the row is `active` again with its cancel extension cleared and the other cancelling modules' extensions repriced; the card carries `arrears_owed` for it. `settled` (with `settled_invoice_id`) by the reactivation invoice that charged them; never deleted - a company that never comes back keeps what it owes. Cancel-extension lines on the voided renewal are recorded whole against their module. One-off for modules terminated before this: `manage.py backfill_arrears` (dry run; `--apply` writes and voids) |
-| `subscription_audit_log` | every state change, before/after, actor (`arrears_recorded` and `reactivate` since 2026-12-12) |
+| `subscription_arrears` | (minty-db v0.30, the owner 2026-12-12) the unpaid days of a terminated past-due module, one row per failed invoice, company and module. **No longer written since 2026-12-21** (the module is `suspended` and owes its failed month in full; see "Suspended, and coming back" above); `backfill_suspended` marks the rows still `owed` as `settled` with no invoice. Kept for the history: never deleted |
+| `subscription_audit_log` | every state change, before/after, actor (`arrears_recorded` 2026-12-12 - 2026-12-21, `reactivate` since 2026-12-12, `suspend` since 2026-12-21) |
 | `subscription_email_log` | the dedup ledger of the notification emails |
 
 **The one write outside the domain:** `entity_function_map.is_enabled` / `enabled_at` /
@@ -576,9 +656,14 @@ Read-only mirrors: `user`, `user_entity`, `entities`, `entity_function`, `countr
 
 `billing/scheduler.py` — the port of Minty's `services/app_runtime/scheduler.py`, in-process by
 decision until Part 3's Terraform. FULL pass at `SUBSCRIPTION_SCHEDULER_FULL_HOUR` (05:00
-`Asia/Hong_Kong`): close trials, raise renewals, retry dunning, notify trial-ending, sweep access
-for everyone. LIGHT pass every hour except the full one: close trials and raise renewals, sweep
-the payers touched. Gated by `SUBSCRIPTION_SCHEDULER_ENABLED` alone (in dev: ON here and OFF in
+`Asia/Hong_Kong`): close trials, raise renewals, retry dunning, sweep access for everyone. LIGHT
+pass every hour except the full one: close trials and raise renewals, sweep the payers touched.
+**The trial-ending emails have their own hour (the user, 2026-12-22: 05:00 is too early for
+customers):** `SUBSCRIPTION_TRIAL_REMINDER_HOUR` (default 10, `Asia/Hong_Kong`) - a third job,
+`subscriptions-trial-reminders`, runs `notify-trial-ending` first and then that hour's light pass
+(`scheduler.pass_for_hour`; the full pass if both hours are equal; the emails alone if light
+passes are off). Every billing job keeps the full pass's hour. `tick` picks the same pass.
+Pinned by `billing/tests/engine/test_trial_reminder_hour.py`. Gated by `SUBSCRIPTION_SCHEDULER_ENABLED` alone (in dev: ON here and OFF in
 Minty's `.env` since 2026-10-05 - Flask's engine lacks this one's fixes; Flask's scheduler was
 deleted 2026-10-06, so this is the only one); started from
 `billing.apps.ready()` in the web process only (never from a management command, the test
@@ -592,9 +677,9 @@ proven on Postgres). Known costs, kept on purpose: an in-memory job store, so a 
 next light pass by up to an hour and **a deploy after 05:00 HKT loses that day's full pass**; a
 paused instance runs nothing.
 
-The pass itself is `billing/services/daily.py::run_daily(now, issue, mode)` — the job order
-`notify-onboarding → notify-trial-ending → close-trials → repair-transfers → collect-transfers → run-renewals →
-retry-dunning → sweep-access` (light: `close-trials → repair-transfers → collect-transfers →
+The pass itself is `billing/services/daily.py::run_daily(now, issue, mode, trial_reminders)` — the job order
+`notify-onboarding → close-trials → repair-transfers → collect-transfers → run-renewals →
+retry-dunning → sweep-access`, with `notify-trial-ending` first when `trial_reminders` (light: `close-trials → repair-transfers → collect-transfers →
 run-renewals → sweep-touched`), each job caught on its own, a sweep skipped when a job that
 grants entitlement failed before it. Both transfer jobs run **before** the renewal and for
 mirrored reasons: `repair-transfers` writes a claim for money already collected, and
@@ -626,10 +711,10 @@ failure skips the card as "processor unavailable; retrying next pass", with no e
 
 `manage.py subscriptions <job>`, the port of `flask subscriptions` (ASCII output, every job
 inside a scope): `tick` (what a cron will call — full at the full hour, light otherwise),
-`run-daily --mode full|light [--issue] [--days-before N]`, `close-trials [--limit N]`,
+`run-daily --mode full|light [--issue] [--days-before N] [--trial-reminders]` (the trial-ending emails first, as the 10:00 pass does), `close-trials [--limit N]`,
 `run-renewals [--issue] [--user ID]… [--limit N]` (DRY by default — the only job whose flag moves
 money; `run-daily` without `--issue` still converts due trials, retries dunning and sweeps),
-`retry-dunning [--limit N]`, `notify-trial-ending [--days-before 3] [--limit N]`,
+`retry-dunning [--limit N]`, `notify-trial-ending [--days-before 7] [--limit N]`,
 `notify-onboarding [--limit N]` (the setup reminder, below), `sweep-access`,
 `reconcile-customers [--repair]`, `revoke-ungranted [--apply]` (deliberate only; dry unless `--apply`;
 the ORM rewrite of Flask's two raw statements — `billing/tests/engine/test_revoke_ungranted.py`).
@@ -1143,19 +1228,40 @@ because from that instant "Pay now" is refused. Every read behind a date is its 
 taken before the dedupe claim, so a failed one sends the email without that detail and never
 leaves the claim's transaction broken.
 
-**Who is warned that a trial ends (2026-11-19).** `checkout.notify_trials_ending` warns the
-trial's payer; with no payer yet it falls back to the company's subscriber
-(`store.subscriber_for_entity`: `entities.subscriber_user_id`, its creator or whoever it was
-handed to) - but only for a trial started on or after 2026-11-13 (`SUBSCRIBER_RULE_FROM`, the
-subscriber rule's start, against the trial rows' `created_at`). That covers every new company and
-an older one that finishes setup now (resuming the wizard gives its creator the subscriber; the
-trial starts at finalize). Trials opened before it - the 4 Nov load - are skipped `no_subscriber`
-even when the company holds a subscriber (owner: who holds those companies is not decided). Without a
-payer there is no card or consent, so it is always the "action needed" email. The card it checks
-is the one put on THIS company (`_trial_has_card(payer, entity_id)` → `store.card_for_entity`),
-the only card the conversion charges: before 2026-11-19 it asked whether the payer had any card
-in Stripe, so a card saved for another company skipped the warning as `will_convert` and the
-trial then expired unwarned.
+**The trial-ending reminder (the owner, 2026-12-21; the standing rule for every trial).** A
+company whose running trial will not convert is reminded at three checkpoints counted in calendar
+days on its own calendar (Hong Kong unless it says otherwise) from its trial end: **D-7** (4-7 days
+left), **D-3** (2-3) and **D-1** (1 day, or the end day for the pop-up) - no shifting for weekends
+or holidays. The rule is one module, `billing/services/trial_reminders.py`, read by both channels:
+- **In scope:** a running trial (phase `trial`; a cancelled trial says nothing) of a company not
+  archived, that will not convert - `trial_reminders.needs_action`, the trial-end job's own test:
+  every trial confirmed with its module consent standing for the payer (`store.trial_confirmed`)
+  and a card on THIS company (`_trial_has_card` → `store.card_for_entity`). A card alone does not
+  count; once the company activates it drops out of every checkpoint still to come.
+- **Email** (`checkout.notify_trials_ending`, job `notify-trial-ending`, window 7 days; sent at
+  `SUBSCRIPTION_TRIAL_REMINDER_HOUR`, 10:00 Hong Kong, since 2026-12-22 - was 05:00 with the full pass): to the
+  SUBSCRIBER - the payer, else `entities.subscriber_user_id` (every company has one, the 4 Nov load
+  included; the 2026-11-13 `SUBSCRIBER_RULE_FROM` gate is gone) - at their own address, the
+  company's business email only when they have none (`notify.address_for`). Each company gets the
+  latest checkpoint due today, once: dedupe key `{subscriber}:{entity}:{codes}:{trial end}:{d7|d3|d1}`,
+  so a run that missed days sends only the checkpoint now due. The end day itself is left to
+  `close-trials`. A company already sent the old one-off D-3 (its key without a checkpoint) is not
+  sent D-3 again (`already_sent`). Skips are reported: `no_subscriber`, `staff` (a subscriber on
+  `oliveandvinehk.com` / `dailyminty.com`), `will_convert`, `already_sent`, `error`. Words by
+  checkpoint (`notify._trial_ending`, same design 2205:384): D-7 "Your Minty free trial ends on
+  4 Jan", D-3 "... ends in 3 days" (the real count when late), D-1 "... ends tomorrow" plus "Your
+  modules will stop when it ends."; the body "From 4 January 2027, your Minty subscription will
+  move to a paid plan." / "To keep using Minty without interruption, please add a payment card and
+  activate your subscription."; the button "Add a card" to the company's Manage subscriptions.
+  `manage.py preview_emails --only trial_ending,trial_ending:d3,trial_ending:d1` shows all three.
+- **Pop-up** (minty-web's company list): `GET /api/me/subscriptions/trial-reminder` and `POST
+  .../dismiss` (the portal routes table). Only the caller's approved companies; the subscriber
+  always, whatever their role, otherwise accountant and up (`SUBSCRIPTION_VIEW`); never Minty's own
+  people (`minty_shared.staff.is_staff`). A subscriber who is one of the team is named by
+  their real name in `subscriber_name` (the entity's subscriber is never hidden from it, owner
+  2026-12-22; the rule under "2. The API"). "Remind me later" / "Got it" write `notice_dismissal` (minty-db v0.34) with the key
+  `trial_ending:{entity}:{trial end YYYY-MM-DD}:{d7|d3|d1}`, so the next checkpoint or a later
+  trial asks again.
 
 **The setup reminder (2026-10-01, this service only - Flask never had it).** One email that is not
 about money: `onboarding_reminder`, "Finish setting up {entity name} on Minty" (no name: "Finish setting up your entity on Minty") (Figma frame 2969:1368
@@ -1192,8 +1298,8 @@ each already carrying `billing_group_id`) go, when the account is THIS payer's, 
 EVERY company on the account shares (`store.shared_business_email`: blanks skipped, case
 ignored, two different addresses mean none - one company's inbox never gets another's
 charges; "the companies on it" are the ones 08-B lists, so a company that has left is never
-mailed), else the payer. Trial ending goes to its company's business email (onboarding step 1),
-else the payer; the handover notices always go to the person. Anything that fails to read -
+mailed), else the payer. Trial ending goes to the subscriber's own address, else its company's
+business email (onboarding step 1); the handover notices always go to the person. Anything that fails to read -
 logged - goes to the payer. The same `account_email` is the invoice PDF's Bill to email and
 the accounts read's `bill_to_email`, so the inbox an email reaches is the one its invoice
 names. (The notice template draws no greeting, so the address is all that changes.) Dedupe
@@ -1208,8 +1314,8 @@ as `recipient_for`, so a replay never mails a real billing address. Pinned in
 
 ## 7. Configuration
 
-`.env.example` is the list. `APP_ENV` (`development` | `production`, the default; `DEBUG`
-follows it); the scheduler switches; `SECRET_KEY` (shared, verify only); `DATABASE_URL` with
+`.env.example` is the list. `APP_ENV` (`development` (local only) | `staging` (hosted) |
+`production`, the default; anything else refuses to boot; `DEBUG` in development only); the scheduler switches; `SECRET_KEY` (shared, verify only); `DATABASE_URL` with
 `?schema=` (default `pettycashv3`, a setting never a literal — `config/dburl.py`,
 `billing/tests/test_schema_name.py`); `STRIPE_*`; `SMTP_URL` /
 `SUBSCRIPTION_FROM` / `ONBOARDING_FROM`; `ACCOUNTS_API_URL` (the forwarded call;

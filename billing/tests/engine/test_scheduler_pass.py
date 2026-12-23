@@ -20,7 +20,7 @@ pytestmark = pytest.mark.django_db(transaction=True)
 def test_the_pass_runs_inside_a_fresh_scope_on_its_own_thread(monkeypatch):
     seen = {}
 
-    def _run_daily(now, *, issue, mode):
+    def _run_daily(now, *, issue, mode, trial_reminders):
         seen["active"] = _context.active()
         seen["issue"] = issue
         seen["mode"] = mode
@@ -43,7 +43,7 @@ def test_the_pass_runs_inside_a_fresh_scope_on_its_own_thread(monkeypatch):
 
 
 def test_the_pass_never_raises(monkeypatch):
-    def _boom(now, *, issue, mode):
+    def _boom(now, *, issue, mode, trial_reminders):
         raise RuntimeError("the pass fell over")
 
     monkeypatch.setattr(daily, "run_daily", _boom)

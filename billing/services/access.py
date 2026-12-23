@@ -72,11 +72,14 @@ PHASE_PAST_DUE = "past_due"
 PHASE_SCHEDULED_CANCEL = "scheduled_cancel"
 PHASE_CANCELLED = "cancelled"
 PHASE_EXPIRED = "expired"
+PHASE_SUSPENDED = "suspended"
 
 # Phases that never grant access, whatever the dates attached to them say. These are
 # decisions already taken, so they are not re-litigated against a timestamp that a bad
 # backfill or a clock skew could put in the future.
-_TERMINAL_PHASES = (PHASE_EXPIRED, PHASE_CANCELLED)
+# ``suspended`` too (the owner, 2026-12-21): the past-due window ran out; access comes back only
+# with the payment (``reactivation.py``).
+_TERMINAL_PHASES = (PHASE_EXPIRED, PHASE_CANCELLED, PHASE_SUSPENDED)
 
 
 def access_end(
@@ -122,6 +125,9 @@ def access_end(
     #    never grant access; see ``_TERMINAL_PHASES`` and ``grants_access``.
     if phase == PHASE_EXPIRED:
         return trial_end
+    if phase == PHASE_SUSPENDED:
+        # The past-due window ran out: access ended where the grace did.
+        return period_end + timedelta(days=past_due_grace_days) if period_end else None
     if phase == PHASE_CANCELLED:
         # Cancelled WITHOUT going through the app's paid-cancel flow: a portal
         # cancellation, or a subscription Stripe ended after dunning gave up. The flow
@@ -204,8 +210,11 @@ def is_subscribed(*, phase: str) -> bool:
     ``past_due`` counts as held. Selling it again would charge a second time for a module
     the customer already has and has not paid for yet — the worst version of a double
     buy, because it looks like new revenue.
+
+    So does ``suspended`` (the owner, 2026-12-21): its failed month is still owed, and the
+    way back is Reactivate, which charges it - Subscribe would start afresh and skip the debt.
     """
-    return phase in (PHASE_ACTIVE, PHASE_TRIAL, PHASE_PAST_DUE)
+    return phase in (PHASE_ACTIVE, PHASE_TRIAL, PHASE_PAST_DUE, PHASE_SUSPENDED)
 
 
 def is_billing_forward(*, phase: str) -> bool:

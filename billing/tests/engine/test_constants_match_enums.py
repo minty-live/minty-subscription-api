@@ -28,6 +28,7 @@ def test_phases_are_exactly_the_enum_members():
         constants.PHASE_SCHEDULED_CANCEL,
         constants.PHASE_CANCELLED,
         constants.PHASE_EXPIRED,
+        constants.PHASE_SUSPENDED,
     } == set(SubscriptionPhase.values)
 
 

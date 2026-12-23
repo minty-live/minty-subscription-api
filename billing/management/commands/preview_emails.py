@@ -3,6 +3,10 @@
     python manage.py preview_emails                          # HTML files in _email_preview/
     python manage.py preview_emails --send you@work.com      # real messages
     python manage.py preview_emails --only onboarding_reminder --send you@work.com
+    python manage.py preview_emails --only trial_ending,trial_ending:d3,trial_ending:d1
+
+The trial-ending email has one fixture per checkpoint (D-7 is plain ``trial_ending``; the
+others are ``trial_ending:d3`` and ``trial_ending:d1``): the key before the colon is the event.
 
 The port of Minty's ``scripts/subscription/preview_billing_emails.py``, and for the same
 reason it never calls ``notify.notify``: that CLAIMS a row in ``subscription_email_log``
@@ -36,13 +40,15 @@ def contexts() -> dict[str, dict]:
     company = {"entity_id": DEMO_ENTITY_ID, "entity_name": ENTITY, "zone": zone}
     transfer = {**company, "from_name": "Rebecca Park", "to_name": "John Doe",
                 "portal_url": portal}
+    trial = {**company, "codes": ["PETTY_CASH", "PAYMENT_REQUEST"], "amount": 28000,
+             "currency": "HKD", "needs_card": True, "needs_consent": True}
     return {
         notify.ONBOARDING_REMINDER: {**company, "saved_step": 2},
-        notify.TRIAL_ENDING: {
-            **company, "codes": ["PETTY_CASH", "PAYMENT_REQUEST"],
-            "trial_end": now + timedelta(days=7), "amount": 28000, "currency": "HKD",
-            "needs_card": True, "needs_consent": False,
-        },
+        notify.TRIAL_ENDING: {**trial, "trial_end": now + timedelta(days=7), "checkpoint": "d7"},
+        f"{notify.TRIAL_ENDING}:d3": {**trial, "trial_end": now + timedelta(days=3),
+                                      "checkpoint": "d3"},
+        f"{notify.TRIAL_ENDING}:d1": {**trial, "trial_end": now + timedelta(days=1),
+                                      "checkpoint": "d1"},
         notify.RENEWAL_FAILED: {"total": 68000, "currency": "HKD", "zone": zone,
                                 "deadline": now + timedelta(days=14)},
         notify.DUNNING_RETRY_FAILED: {"attempts": 2, "zone": zone,
@@ -56,6 +62,11 @@ def contexts() -> dict[str, dict]:
         notify.SUBSCRIBER_TRANSFER_DECLINED: transfer,
         notify.SUBSCRIBER_TRANSFER_EXPIRED: transfer,
     }
+
+
+def _event(key: str) -> str:
+    """The event a fixture key renders: ``trial_ending:d3`` is ``trial_ending``."""
+    return key.split(":", 1)[0]
 
 
 class Command(BaseCommand):
@@ -74,7 +85,7 @@ class Command(BaseCommand):
 
         with _context.scope():
             everything = contexts()
-            missing = set(notify.EVENTS) - set(everything)
+            missing = set(notify.EVENTS) - {_event(key) for key in everything}
             if missing:  # a new event needs a fixture here before it can be reviewed
                 raise CommandError(f"No preview fixture for: {', '.join(sorted(missing))}")
             wanted = [e.strip() for e in (only or "").split(",") if e.strip()] or list(everything)
@@ -91,9 +102,10 @@ class Command(BaseCommand):
 
         out.mkdir(parents=True, exist_ok=True)
         for index, event in enumerate(wanted, start=1):
-            message = notify.build_message(event, everything[event], address="preview@example.com",
+            message = notify.build_message(_event(event), everything[event],
+                                           address="preview@example.com",
                                            first_name="Angelika", inline=True)
-            path = out / f"{index:02d}_{event}.html"
+            path = out / f"{index:02d}_{event.replace(':', '_')}.html"
             path.write_text(message.html, encoding="utf-8")
             self.stdout.write(f"  {path.name:44s} {message.subject}")
         self.stdout.write(f"\nWrote {len(wanted)} files to {out}")
@@ -107,7 +119,7 @@ class Command(BaseCommand):
             raise CommandError("EMAIL_BACKEND is the in-memory one - nothing would leave.")
         failures = 0
         for event in wanted:
-            message = notify.build_message(event, everything[event], address=address,
+            message = notify.build_message(_event(event), everything[event], address=address,
                                            first_name="Angelika")
             try:
                 message.send()

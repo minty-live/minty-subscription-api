@@ -383,6 +383,123 @@ def test_onboarding_without_authorising_confirms_nothing(shop):
     assert _consents(entity) == []
 
 
+def test_removing_the_card_on_step2_undoes_the_confirmation_before_finalize(shop):
+    """Step 2's Remove on the card (the user, 2026-12-21): the company comes off the card (the
+    nomination goes; the card and the account stay), so finalize confirms nothing and the
+    trials lapse at their end like a skipped sheet. Consent rows are history and stay."""
+    owner, entity = shop
+    _on_account(owner, entity)
+
+    from minty_db.models import EntityBillingConsent
+
+    from billing.services import checkout, store
+
+    checkout.authorize_entity_billing(entity, _user(owner.id))
+    checkout.withdraw_onboarding_billing(entity.id, owner.id)
+
+    assert store.confirmed_payer_for_entity(entity.id) is None
+    assert store.card_for_entity(str(entity.id), str(owner.id)) is None
+    assert EntityBillingConsent.objects.filter(
+        entity_id=str(entity.id), function_code__isnull=True
+    ).count() == 1
+
+    checkout.start_trials_for_enabled_modules(entity, _user(owner.id))
+    for code in (PC, PR):
+        assert not store.trial_confirmed(_row(entity, code))
+    assert _consents(entity) == []
+
+    _due(entity)
+    checkout.convert_or_expire_due_trials()
+    assert _row(entity, PC).phase == "expired"
+
+
+def test_removing_the_card_after_the_trials_started_unconfirms_them(shop):
+    """All Set's sheet confirms the running trials at once; removing the card afterwards
+    takes each confirmation back - ``confirmed_at`` cleared, a 'cancel' consent row appended,
+    an audit row - and the trial keeps running to its end."""
+    owner, entity = shop
+    _on_account(owner, entity)
+
+    from billing.services import checkout, store
+
+    checkout.start_trials_for_enabled_modules(entity, _user(owner.id))
+    checkout.authorize_entity_billing(entity, _user(owner.id))
+    store.establish_entity_payer(entity.id, owner.id)
+    checkout.confirm_onboarding_modules(str(entity.id), str(owner.id), str(owner.id))
+    assert store.trial_confirmed(_row(entity, PC))
+
+    changed = checkout.withdraw_onboarding_billing(entity.id, owner.id)
+
+    assert sorted(changed) == sorted([PC, PR])
+    for code in (PC, PR):
+        row = _row(entity, code)
+        assert row.confirmed_at is None and row.phase == "trial"
+        assert not store.trial_confirmed(row)
+        assert [c.action for c in _consents(entity, code)] == ["activate", "cancel"]
+        [audit] = _audit(entity, code, "cancel")
+        assert audit.phase_before == "trial" and audit.phase_after == "trial"
+    assert store.card_for_entity(str(entity.id), str(owner.id)) is None
+
+
+def test_removing_the_card_touches_only_that_entity(shop):
+    """The user, 2026-12-21: Remove unticks ONE entity. Another entity of the same payer, on the
+    same card, keeps its nomination, its confirmed trials and its consent."""
+    owner, entity = shop
+
+    from billing.services import checkout, store
+
+    currency = seed_currency("HKD")
+    other = make_entity(
+        owner, name="Second Shop", modules=(PC, PR),
+        currency=currency, country=seed_country(currency),
+    )
+    for company in (entity, other):
+        _on_account(owner, company)
+        checkout.start_trials_for_enabled_modules(company, _user(owner.id))
+        checkout.authorize_entity_billing(company, _user(owner.id))
+        store.establish_entity_payer(company.id, owner.id)
+        checkout.confirm_onboarding_modules(str(company.id), str(owner.id), str(owner.id))
+
+    checkout.withdraw_onboarding_billing(entity.id, owner.id)
+
+    assert store.card_for_entity(str(entity.id), str(owner.id)) is None
+    assert store.card_for_entity(str(other.id), str(owner.id)) == "pm_card"
+    assert store.confirmed_payer_for_entity(other.id) == str(owner.id)
+    for code in (PC, PR):
+        assert not store.trial_confirmed(_row(entity, code))
+        assert store.trial_confirmed(_row(other, code)) is True
+        assert [c.action for c in _consents(other, code)] == ["activate"]
+        assert _audit(other, code, "cancel") == []
+
+
+def test_removing_the_card_twice_changes_nothing_the_second_time(shop):
+    owner, entity = shop
+    _on_account(owner, entity)
+
+    from billing.services import checkout
+
+    checkout.authorize_entity_billing(entity, _user(owner.id))
+    checkout.withdraw_onboarding_billing(entity.id, owner.id)
+
+    assert checkout.withdraw_onboarding_billing(entity.id, owner.id) == []
+
+
+def test_adding_the_card_again_after_removing_it_confirms_again(shop):
+    owner, entity = shop
+    _on_account(owner, entity)
+
+    from billing.services import checkout, store
+
+    checkout.authorize_entity_billing(entity, _user(owner.id))
+    checkout.withdraw_onboarding_billing(entity.id, owner.id)
+    _on_account(owner, entity)  # the sheet nominates the card again on its way to authorize
+    checkout.authorize_entity_billing(entity, _user(owner.id))
+    checkout.start_trials_for_enabled_modules(entity, _user(owner.id))
+
+    for code in (PC, PR):
+        assert store.trial_confirmed(_row(entity, code)) is True
+
+
 def test_a_trial_nobody_activated_is_audited_when_it_expires(shop):
     """No payer, so nothing to charge - and the expiry still leaves an audit row (minty-db v0.29:
     the audit's payer may be NULL)."""
